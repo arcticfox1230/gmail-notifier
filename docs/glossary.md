@@ -26,6 +26,7 @@
   "targets": [
     "AGENTS.md",
     "docs/backlog.md",
+    "docs/configuration.md",
     "docs/glossary.md",
     "docs/mvp-plan.md",
     "docs/requirements.md",

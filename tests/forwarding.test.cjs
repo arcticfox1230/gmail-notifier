@@ -1,0 +1,199 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { test } = require('node:test');
+const vm = require('node:vm');
+
+const scripts = ['Message.gs', 'Code.gs'].map(name => fs.readFileSync(path.join(__dirname, '..', 'src', name), 'utf8'));
+const allowedSender = 'notice@example.test';
+const pending = 'Label_waiting';
+const sent = 'Label_done';
+const startAt = '2026-12-15T10:00:00+09:00';
+const runTime = Date.parse(startAt) + 60_000;
+const mockWebhook = ['https://discord.com', 'api', 'webhooks', '0', 'TEST_PLACEHOLDER'].join('/');
+
+function textPart(text, mimeType = 'text/plain', extra = {}) {
+  return { mimeType, body: { data: Buffer.from(text).toString('base64url') }, ...extra };
+}
+
+function mail(text, { labels = [pending], from = allowedSender, when = Date.parse(startAt) } = {}) {
+  return {
+    threadId: 'shared-thread', internalDate: String(when), labelIds: labels,
+    payload: textPart(text, 'text/plain', {
+      headers: [{ name: 'From', value: from }, { name: 'Subject', value: '架空の件名' }],
+    }),
+  };
+}
+
+function harness(messages, options = {}) {
+  const calls = [];
+  const logs = [];
+  const properties = {
+    DISCORD_WEBHOOK_URL: mockWebhook, ALLOWED_SENDERS: allowedSender,
+    PENDING_LABEL: '送信待ち', SENT_LABEL: '送信済み', START_AT: startAt,
+    ...options.properties,
+  };
+  const statuses = [...(options.statuses || [])];
+  const lock = { tryLock: () => !options.busy, releaseLock: () => calls.push({ action: 'release' }) };
+  const context = vm.createContext({
+    Date: class extends Date { static now() { return runTime; } },
+    console: { info: line => logs.push(JSON.parse(line)), error: line => logs.push(JSON.parse(line)) },
+    LockService: { getScriptLock: () => lock },
+    PropertiesService: { getScriptProperties: () => ({
+      getProperties: () => ({ ...properties }),
+      setProperty: (key, value) => { properties[key] = value; },
+    }) },
+    Gmail: { Users: {
+      Labels: { list: () => ({ labels: [
+        { id: pending, name: '送信待ち', type: 'user' }, { id: sent, name: '送信済み', type: 'user' },
+      ] }) },
+      Messages: {
+        list: (_, query) => {
+          calls.push({ action: 'list', page: query.pageToken });
+          const ids = Object.keys(messages).filter(id => messages[id].labelIds.includes(pending));
+          const index = Number(query.pageToken || 0);
+          const size = options.pageSize || ids.length || 1;
+          return {
+            messages: ids.slice(index, index + size).map(id => ({ id })),
+            nextPageToken: index + size < ids.length ? String(index + size) : undefined,
+          };
+        },
+        get: (_, id, query) => {
+          calls.push({ action: query.format, id });
+          return messages[id];
+        },
+        modify: (request, _, id) => {
+          calls.push({ action: 'modify', id });
+          const remaining = messages[id].labelIds.filter(label => !request.removeLabelIds.includes(label));
+          messages[id].labelIds = [...remaining, ...request.addLabelIds];
+        },
+        Attachments: { get: (_, id, attachmentId) => {
+          calls.push({ action: 'attachment', id, attachmentId });
+          return { data: Buffer.from('本文の外部パート').toString('base64url') };
+        } },
+      },
+    } },
+    UrlFetchApp: { fetch: (url, request) => {
+      calls.push({ action: 'post', url, request: JSON.parse(request.payload), redirects: request.followRedirects });
+      const status = statuses.shift() ?? 200;
+      return {
+        getResponseCode: () => status,
+        getContentText: () => options.receipt || '{"id":"123"}',
+        getHeaders: () => ({ 'retry-after': '60' }),
+      };
+    } },
+    Utilities: {
+      base64DecodeWebSafe: value => Buffer.from(value, 'base64url'),
+      base64Decode: value => Buffer.from(value, 'base64'),
+      newBlob: bytes => ({ getDataAsString: () => Buffer.from(bytes).toString('utf8') }),
+      formatDate: (_, timezone) => {
+        assert.equal(timezone, 'Asia/Tokyo');
+        return '2026-12-15 10:00:00 JST';
+      },
+    },
+  });
+  for (const script of scripts) {
+    vm.runInContext(script, context);
+  }
+  return { run: context.forwardPendingMail, format: context.formatDiscordContent_, calls, logs, properties };
+}
+
+test('snapshot pages before updating labels and retrieve full messages only after eligibility', () => {
+  const messages = {
+    one: mail('本文', { from: `"表示名, <別の表示>" <${allowedSender}>` }),
+    early: mail('開始以前', { when: Date.parse(startAt) - 1 }),
+    other: mail('条件外の返信', { from: 'other@example.test' }),
+    multiple: mail('複数の差出人', { from: `other@example.test, <${allowedSender}>` }),
+    both: mail('送信済み', { labels: [pending, sent] }),
+    noLabel: mail('ラベルなし', { labels: [] }),
+    two: mail('対象の別メール'),
+  };
+  const { run, calls } = harness(messages, { pageSize: 2 });
+  run();
+  assert.deepEqual(calls.slice(0, 3).map(call => call.action), ['list', 'list', 'list']);
+  assert.deepEqual(calls.filter(call => call.action === 'full').map(call => call.id), ['one', 'two']);
+  assert.deepEqual(messages.one.labelIds, [sent]);
+  assert.deepEqual(messages.two.labelIds, [sent]);
+  assert.deepEqual(messages.other.labelIds, [pending]);
+  assert.deepEqual(messages.both.labelIds, [pending, sent]);
+});
+
+test('format text at the Discord limit, leave a cut marker and keep emoji intact', () => {
+  const { format } = harness({});
+  const header = format(mail('X'), allowedSender, 'one').slice(0, -1);
+  const available = 2000 - header.length;
+  const exact = format(mail('あ'.repeat(available)), allowedSender, 'one');
+  assert.equal(exact.length, 2000);
+  assert.equal(exact.includes('Truncated...'), false);
+  const tooLong = format(mail('🙂'.repeat(available)), allowedSender, 'one');
+  assert.ok(tooLong.length <= 2000);
+  assert.match(tooLong, /\nTruncated\.\.\.$/);
+  assert.doesNotMatch(tooLong, /[\uD800-\uDFFF]/u);
+  const longSubject = mail('本文');
+  longSubject.payload.headers[1].value = '件'.repeat(3000);
+  assert.ok(format(longSubject, allowedSender, 'one').length <= 2000);
+});
+
+test('fall back to HTML and retrieve a body part stored outside payload data', () => {
+  const html = mail('');
+  html.payload.mimeType = 'multipart/mixed';
+  html.payload.parts = [
+    textPart('添付の内容', 'text/plain', { filename: 'attachment.txt' }),
+    textPart('添付の別の内容', 'text/plain', {
+      headers: [{ name: 'Content-Disposition', value: 'inline; filename="document.txt"' }],
+    }),
+    textPart('<p>本文 &amp; 確認</p><style>非表示</style>', 'text/html'),
+  ];
+  const external = mail('');
+  external.payload.body = { attachmentId: 'part-data', size: 10 };
+  const { run, calls } = harness({ html, external });
+  run();
+  const posts = calls.filter(call => call.action === 'post');
+  assert.match(posts[0].request.content, /本文 & 確認/);
+  assert.doesNotMatch(posts[0].request.content, /添付|非表示/);
+  assert.match(posts[1].request.content, /本文の外部パート/);
+  assert.deepEqual(posts[0].request.allowed_mentions, { parse: [] });
+  assert.equal(posts[0].request.flags, 4);
+  assert.equal(posts[0].redirects, false);
+  assert.match(posts[0].url, /\?wait=true$/);
+});
+
+test('leave a failed post pending, recover on rerun and honor deliberate resend', () => {
+  const messages = { one: mail('回収する本文') };
+  const { run, calls, logs } = harness(messages, { statuses: [500] });
+  assert.throws(run, /FORWARDING_INCOMPLETE/);
+  assert.deepEqual(messages.one.labelIds, [pending]);
+  assert.equal(logs[0].failures[0].httpStatus, 500);
+  assert.doesNotMatch(JSON.stringify(logs), /TEST_PLACEHOLDER|回収する本文|example\.test/);
+  run();
+  assert.deepEqual(messages.one.labelIds, [sent]);
+  run();
+  assert.equal(calls.filter(call => call.action === 'post').length, 2);
+  messages.one.labelIds = [pending];
+  run();
+  assert.equal(calls.filter(call => call.action === 'post').length, 3);
+  assert.deepEqual(messages.one.labelIds, [sent]);
+});
+
+test('leave an unconfirmed receipt pending and respect Discord retry timing', () => {
+  const unconfirmed = { one: mail('受信確認が取得できない') };
+  const invalid = harness(unconfirmed, { receipt: '{"unknown":"response"}' });
+  assert.throws(invalid.run, /FORWARDING_INCOMPLETE/);
+  assert.deepEqual(unconfirmed.one.labelIds, [pending]);
+
+  const limited = harness({ one: mail('再実行する'), two: mail('次回に回す') }, { statuses: [429] });
+  assert.throws(limited.run, /FORWARDING_INCOMPLETE/);
+  limited.run();
+  assert.ok(Number(limited.properties.DISCORD_RETRY_UNTIL_MS) > runTime);
+  assert.equal(limited.calls.filter(call => call.action === 'post').length, 1);
+});
+
+test('skip if the lock is held and reject invalid configuration before reading Gmail', () => {
+  const messages = { one: mail('転送対象') };
+  const busy = harness(messages, { busy: true });
+  busy.run();
+  assert.deepEqual(busy.calls, []);
+  const invalid = harness(messages, { properties: { START_AT: '2026-02-30T00:00:00Z' } });
+  assert.throws(invalid.run, /INVALID_START_AT/);
+  assert.deepEqual(invalid.calls, [{ action: 'release' }]);
+});

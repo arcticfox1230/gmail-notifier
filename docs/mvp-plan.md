@@ -23,7 +23,7 @@
 
 ### M2 転送処理の実装
 
-1. メール単位でラベルの取得と変更ができる GAS の Gmail 拡張サービスを使う案で設計する。GAS プロジェクトとマニフェストに必要な権限を定義し、ラベル・送信元の許可リスト・開始日時・Webhook URL の設定方法を決める。 [Google の Gmail 拡張サービス](https://developers.google.com/apps-script/advanced/gmail) · [Gmail API のメッセージ単位のラベル変更](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/modify)
+1. GAS の Gmail 拡張サービスでメール単位でラベルを取得・変更する。権限、ラベル、許可リスト、開始日時、Webhook URL の設定は[転送処理の構成と設定](configuration.md)を参照する。
 2. 「送信待ち」を検索し、送信済み・送信元・対象期間をメール単位で照合する。テキスト本文を取り出し、件名などの表示項目と改行を含めて文字数を計算し、本文の上限と `Truncated...` を処理する。
 3. Discord には `wait=true` で送信し、成功確認後にラベルを更新する。定期・手動実行の重なりを防ぎ、失敗は件数・処理段階・定型エラーで確認できるようにする。 [Discord Webhook の仕様](https://docs.discord.com/developers/resources/webhook#execute-webhook)
 4. 開発用の設定例に架空値を使い、コードとマニフェストを Git に保存する。検証対象となるコミットを特定する。
@@ -66,3 +66,12 @@ Engineering Governance の適用版は[作業ルール](../AGENTS.md#目的と�
 同日、ユーザー承認の反映後にローカルリンク9件とM1・M3 のステップ、T1〜T4 の合格条件が確定した運用条件と整合することを確認した。自動用語チェックは未整備のため未実施。T1〜T4 は承認済みで実施前。
 
 2026-12-15 の M1 では、初回要件・課題一覧・固有用語集・文書検証手順を整備した。作業ツリーに対して `python3 -B scripts/check_docs.py` は文書6件と共通参照15件を対象に指摘0件・終了0。`python3 -B -m unittest discover -s tests -v` は文書検査のテスト5件が合格・終了0。意味のレビューでは承認済みの再送条件、閲覧範囲、T1〜T4 と M2〜M4 の課題の対応を確認した。T1〜T4 の実施は M3 で記録する。
+
+### TASK-001 — 初回 MVP の転送処理を実装
+
+- 所属：親プロジェクト `gmail-notifier`／種別=タスク／親=直属
+- 分類：実装
+- 2026-12-15 に `src/` の転送処理とマニフェストを整備した。設定・選定理由と実行入口は[転送処理の構成と設定](configuration.md)に記録した。M2 の検証対象はこの実装を保存したコミット。
+- ローカルの架空データでは `node --test tests/forwarding.test.cjs` の6件が合格・終了0。対象判定、書式、Gmail 状態更新、失敗と再送を確認した。両スクリプトの構文とマニフェストの JSON も確認した。
+- `python3 -B scripts/check_docs.py` は文書7件と共通参照15件を対象に指摘0件・終了0。意味のレビューでは[要件](requirements.md)から設定と実装の判断をたどり、手動再送、秘密情報、M2・M3 の完了条件と参照の整合を確認した。
+- GAS の動作、Discord の画面表示・権限を含む T1〜T4 は、[TASK-002](backlog.md#task-002--架空メールで初回-mvp-を検証)の試験環境で確認する。
