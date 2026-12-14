@@ -1,0 +1,26 @@
+# 文書検証手順
+
+## 対象と実行
+
+リポジトリ直下から次を実行する。1行目は文書・コード・設定の変更時、2行目は文書検査の処理・設定形式を変更したときに実行する。
+
+```sh
+python3 -B scripts/check_docs.py
+python3 -B -m unittest discover -s tests -v
+```
+
+[固有用語集](glossary.md#検査対象と除外)と[共通用語集](../../engineering-governance/docs/glossary.md)の登録規則を使う。1行目の検査には、列挙した自プロジェクトの文書の表記と、許可した自プロジェクト・Engineering Governance 内へのローカルリンクを含める。共通文書は `scripts/check_docs.py` の明示一覧だけを見出し照合のために読み取る。認証情報、実データ、ログ、任意のディレクトリの探索は検査対象外とする。
+
+Engineering Governance の用語チェッカーを参照するため、`gmail-notifier` と `engineering-governance` を同じ親ディレクトリに配置する。確認済みの版は[作業ルール](../AGENTS.md#目的と適用範囲)を参照する。2026-12-14 に確認した Python の標準ライブラリと共通側の既存処理を使い、依存パッケージの追加を省く。 [Python の importlib](https://docs.python.org/3/library/importlib.html) · [共通側の検証手順](../../engineering-governance/docs/terminology-validation.md)
+
+| 終了コード | 結果 |
+| --- | --- |
+| 0 | 検査範囲内に表記・リンクの指摘なし |
+| 1 | 表記・リンクの指摘あり。ファイル名・行番号・コードから確認する |
+| 2 | 文書や規則の読取り失敗・構文不備などによる検査不能 |
+
+## 意味のレビューと記録
+
+検査結果とは別に、確定した要件と提案の区別、課題と完了条件の対応、権限・秘密情報の扱い、および参照先の本文を確認する。外部 Web リンクや通常と異なる Markdown 構造の検証範囲は[共通側の制約](../../engineering-governance/docs/terminology-validation.md#制約と改善判断)を参照する。コード内の識別子や実データを自動照合する処理は含まれない。
+
+日付・対象版・コマンド・結果・意味のレビュー・残課題を既存の案件記録へ残す。アプリケーションの検証項目と実環境での確認は[開発計画](mvp-plan.md#検証項目)を参照する。
