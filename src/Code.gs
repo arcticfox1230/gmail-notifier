@@ -4,12 +4,13 @@ const RETRY_UNTIL_PROPERTY_ = 'DISCORD_RETRY_UNTIL_MS';
 const EXCLUDED_LABELS_ = ['DRAFT', 'SENT', 'SPAM', 'TRASH'];
 
 class ForwardingFailure_ extends Error {
-  constructor(stage, code, httpStatus = null, stop = false) {
+  constructor(stage, code, httpStatus = null, stop = false, rateLimit = null) {
     super(code);
     this.stage = stage;
     this.code = code;
     this.httpStatus = httpStatus;
     this.stop = stop;
+    this.rateLimit = rateLimit;
   }
 }
 
@@ -62,8 +63,9 @@ function forwardLocked_(inspectOnly) {
   if (started < config.startAt) {
     return { status: 'before_start', [successCount]: 0 };
   }
-  if (!inspectOnly && Number(values[RETRY_UNTIL_PROPERTY_]) > started) {
-    return { status: 'rate_limit_wait', [successCount]: 0 };
+  const retryUntilMs = Number(values[RETRY_UNTIL_PROPERTY_]);
+  if (!inspectOnly && retryUntilMs > started) {
+    return { status: 'rate_limit_wait', [successCount]: 0, retryUntilMs };
   }
 
   const labels = resolveLabels_(config);
@@ -83,9 +85,12 @@ function forwardLocked_(inspectOnly) {
       }
     } catch (error) {
       result.failed++;
-      const { stage, code, httpStatus, stop } = error;
+      const { stage, code, httpStatus, stop, rateLimit } = error;
       const key = `${stage}/${code}/${httpStatus}`;
       const failure = failures.get(key) || { stage, code, httpStatus, count: 0 };
+      if (rateLimit) {
+        failure.rateLimit = rateLimit;
+      }
       failure.count++;
       failures.set(key, failure);
       if (stop) {
@@ -225,16 +230,25 @@ function postDiscord_(webhook, content, properties) {
   });
   const status = response.getResponseCode();
   if (status === 429) {
+    let rateLimit = null;
     try {
       const headers = response.getHeaders();
-      const name = Object.keys(headers).find(header => header.toLowerCase() === 'retry-after');
-      const seconds = Number(name ? headers[name] : NaN);
-      const delay = Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 15 * 60 * 1000;
-      properties.setProperty(RETRY_UNTIL_PROPERTY_, String(Math.ceil(Date.now() + delay)));
+      const names = Object.keys(headers);
+      const scopeName = names.find(header => header.toLowerCase() === 'x-ratelimit-scope');
+      const rawScope = scopeName ? headers[scopeName] : null;
+      const scope = ['user', 'global', 'shared'].includes(rawScope) ? rawScope : 'unknown';
+      const retryName = names.find(header => header.toLowerCase() === 'retry-after');
+      const seconds = Number(retryName ? headers[retryName] : NaN);
+      const now = Date.now();
+      const deadline = Math.ceil(now + seconds * 1000);
+      const retryAfterSeconds = seconds > 0 && Number.isSafeInteger(deadline) ? seconds : null;
+      const retryUntilMs = retryAfterSeconds === null ? now + 15 * 60 * 1000 : deadline;
+      rateLimit = { scope, retryAfterSeconds, retryUntilMs };
+      properties.setProperty(RETRY_UNTIL_PROPERTY_, String(retryUntilMs));
     } catch (_) {
-      throw new ForwardingFailure_('discord', 'RATE_LIMIT_STATE_FAILED', status, true);
+      throw new ForwardingFailure_('discord', 'RATE_LIMIT_STATE_FAILED', status, true, rateLimit);
     }
-    throw new ForwardingFailure_('discord', 'RATE_LIMITED', status, true);
+    throw new ForwardingFailure_('discord', 'RATE_LIMITED', status, true, rateLimit);
   }
   if (status !== 200) {
     throw new ForwardingFailure_('discord', 'POST_NOT_CONFIRMED', status, status !== 400);

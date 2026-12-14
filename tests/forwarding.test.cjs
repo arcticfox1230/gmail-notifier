@@ -79,7 +79,7 @@ function harness(messages, options = {}) {
       return {
         getResponseCode: () => status,
         getContentText: () => options.receipt || '{"id":"123"}',
-        getHeaders: () => ({ 'retry-after': '60' }),
+        getHeaders: () => options.headers ?? { 'retry-after': '60' },
       };
     } },
     Utilities: {
@@ -188,6 +188,33 @@ test('leave an unconfirmed receipt pending and respect Discord retry timing', ()
   limited.run();
   assert.ok(Number(limited.properties.DISCORD_RETRY_UNTIL_MS) > runTime);
   assert.equal(limited.calls.filter(call => call.action === 'post').length, 1);
+  assert.deepEqual(limited.logs[1], {
+    event: 'forwarding', status: 'rate_limit_wait', sent: 0, retryUntilMs: runTime + 60000,
+  });
+});
+
+test('record the Discord rate limit scope and timing without logging unrelated headers', () => {
+  const waiting = harness({ one: mail('転送対象') }, { statuses: [429], headers: {
+    'X-RateLimit-Scope': 'shared', 'Retry-After': '2.5', 'Set-Cookie': 'RAW_HEADER_VALUE',
+  } });
+  assert.throws(waiting.run, /FORWARDING_INCOMPLETE/);
+  assert.deepEqual(waiting.logs[0].failures, [{
+    stage: 'discord', code: 'RATE_LIMITED', httpStatus: 429, count: 1,
+    rateLimit: { scope: 'shared', retryAfterSeconds: 2.5, retryUntilMs: runTime + 2500 },
+  }]);
+  assert.equal(waiting.properties.DISCORD_RETRY_UNTIL_MS, String(runTime + 2500));
+  assert.doesNotMatch(JSON.stringify(waiting.logs), /RAW_HEADER_VALUE|Set-Cookie|TEST_PLACEHOLDER/);
+});
+
+test('use an unknown rate limit scope and the normal fallback for unusable headers', () => {
+  const waiting = harness({ one: mail('転送対象') }, { statuses: [429], headers: {
+    'x-ratelimit-scope': 'UNRECOGNIZED_RAW_VALUE', 'retry-after': '-1',
+  } });
+  assert.throws(waiting.run, /FORWARDING_INCOMPLETE/);
+  assert.deepEqual(waiting.logs[0].failures[0].rateLimit, {
+    scope: 'unknown', retryAfterSeconds: null, retryUntilMs: runTime + 15 * 60 * 1000,
+  });
+  assert.doesNotMatch(JSON.stringify(waiting.logs), /UNRECOGNIZED_RAW_VALUE/);
 });
 
 test('skip if the lock is held and reject invalid configuration before reading Gmail', () => {

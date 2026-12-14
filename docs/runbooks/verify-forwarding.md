@@ -123,6 +123,8 @@ pbpaste | node -e 'let s="";process.stdin.setEncoding("utf8");process.stdin.on("
 
 EXACT の目安は2,000、OVER は末尾表示を含め2,000以下。差出人や件名の実際の表示が試験データと違う場合は境界の前提を確認し、その結果をそのまま合格にしない。
 
+HTTP 429 が出た場合は、元の実行ログから `failures` 内の `code`、`httpStatus`、`rateLimit` を控える。`rate_limit_wait` の `retryUntilMs` を過ぎたら、Discord の投稿済み件数と Gmail の「送信待ち」を確認してから手動実行を1回行う。`rateLimit.scope` が `unknown`、または以前の版で記録されていない場合は、制限の種別を未確認とする。 [ログ項目の定義](../configuration.md#転送処理の判断と状態)
+
 ## T3 送信失敗後の復旧と再送
 
 1. 試験トリガーが外れていることを確認する。A から件名「試験識別子 T3-RETRY」の架空メールを1通送り、「送信待ち」を確認する。
