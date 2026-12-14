@@ -28,3 +28,5 @@ Engineering Governance の用語チェッカーを参照するため、`gmail-no
 ## 転送処理のローカル確認
 
 リポジトリ直下で `node --test tests/forwarding.test.cjs` を実行する。架空メールと Gmail・Discord の模擬応答を使い、対象判定、文字数上限、送信状態、失敗時の挙動を確認する。実際の定期実行、投稿表示、閲覧権限を含む T1〜T4 の完了条件は[開発計画](mvp-plan.md#検証項目)に従う。
+
+実サービスを使う手順は[試験環境で転送を検証する](runbooks/verify-forwarding.md)を参照する。

@@ -15,49 +15,60 @@ class ForwardingFailure_ extends Error {
 
 /** GAS エディタと時間主導型トリガーで使う共通の実行入口。 */
 function forwardPendingMail() {
+  runPendingMail_(false);
+}
+
+/** 試験用。転送候補の整形までを確認し、投稿とラベル更新を行わない。 */
+function inspectPendingMail() {
+  runPendingMail_(true);
+}
+
+function runPendingMail_(inspectOnly) {
+  const event = inspectOnly ? 'format_inspection' : 'forwarding';
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(0)) {
-    console.info(JSON.stringify({ event: 'forwarding', status: 'busy' }));
+    console.info(JSON.stringify({ event, status: 'busy' }));
     return;
   }
 
   let result;
   try {
-    result = forwardLocked_();
+    result = forwardLocked_(inspectOnly);
   } catch (error) {
     const failure = error instanceof ForwardingFailure_
       ? error
       : new ForwardingFailure_('setup', 'SETUP_FAILED');
     console.error(JSON.stringify({
-      event: 'forwarding', stage: failure.stage, code: failure.code,
+      event, stage: failure.stage, code: failure.code,
     }));
     throw new Error(failure.code);
   } finally {
     lock.releaseLock();
   }
 
-  console.info(JSON.stringify({ event: 'forwarding', ...result }));
+  console.info(JSON.stringify({ event, ...result }));
   if (result.failed) {
-    throw new Error('FORWARDING_INCOMPLETE');
+    throw new Error(inspectOnly ? 'FORMAT_INSPECTION_INCOMPLETE' : 'FORWARDING_INCOMPLETE');
   }
 }
 
-function forwardLocked_() {
+function forwardLocked_(inspectOnly) {
   const started = Date.now();
   const deadline = started + FORWARDING_LIMIT_MS_;
   const properties = PropertiesService.getScriptProperties();
   const values = properties.getProperties();
   const config = readConfig_(values);
+  const successCount = inspectOnly ? 'prepared' : 'sent';
   if (started < config.startAt) {
-    return { status: 'before_start', sent: 0 };
+    return { status: 'before_start', [successCount]: 0 };
   }
-  if (Number(values[RETRY_UNTIL_PROPERTY_]) > started) {
-    return { status: 'rate_limit_wait', sent: 0 };
+  if (!inspectOnly && Number(values[RETRY_UNTIL_PROPERTY_]) > started) {
+    return { status: 'rate_limit_wait', [successCount]: 0 };
   }
 
   const labels = resolveLabels_(config);
   const snapshot = collectPendingIds_(labels.pending, Math.min(deadline, Date.now() + LISTING_LIMIT_MS_));
-  const result = { sent: 0, skipped: 0, failed: 0, deferred: snapshot.hasMore };
+  const result = { [successCount]: 0, skipped: 0, failed: 0, deferred: snapshot.hasMore };
   const failures = new Map();
   for (const id of snapshot.ids) {
     if (Date.now() >= deadline) {
@@ -65,8 +76,8 @@ function forwardLocked_() {
       break;
     }
     try {
-      if (forwardMessage_(id, config, labels, properties)) {
-        result.sent++;
+      if (forwardMessage_(id, config, labels, properties, inspectOnly)) {
+        result[successCount]++;
       } else {
         result.skipped++;
       }
@@ -163,7 +174,7 @@ function eligibleSender_(message, config, labels) {
   return config.senders.has(from) ? from : null;
 }
 
-function forwardMessage_(id, config, labels, properties) {
+function forwardMessage_(id, config, labels, properties, inspectOnly) {
   let stage = 'gmail_metadata';
   try {
     const metadata = Gmail.Users.Messages.get('me', id, {
@@ -183,7 +194,13 @@ function forwardMessage_(id, config, labels, properties) {
     }
 
     stage = 'message_format';
+    if (typeof formatDiscordContent_ !== 'function') {
+      throw new ForwardingFailure_(stage, 'FORMATTER_NOT_LOADED');
+    }
     const content = formatDiscordContent_(message, sender, id);
+    if (inspectOnly) {
+      return true;
+    }
     stage = 'discord';
     postDiscord_(config.webhook, content, properties);
 

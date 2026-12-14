@@ -3,6 +3,7 @@
 import importlib.util
 import json
 from pathlib import Path
+import re
 
 ROOT = Path(__file__).resolve().parents[1]
 GOVERNANCE = ROOT.parent / "engineering-governance"
@@ -33,6 +34,16 @@ def load_checker(governance):
     return checker
 
 
+def read_project_document(root, name, checker):
+    if re.fullmatch(r"docs/runbooks/[a-z0-9]+(?:-[a-z0-9]+)*\.md", name):
+        docs = root / "docs"
+        runbooks = docs / "runbooks"
+        if docs.is_symlink() or runbooks.is_symlink():
+            raise checker.CheckError("symlink_refused")
+        return checker.read(runbooks, Path(name).name)
+    return checker.read(root, name)
+
+
 def check(root, governance, checker):
     references = {
         name: checker.read(governance, name) for name in GOVERNANCE_DOCUMENTS
@@ -45,7 +56,9 @@ def check(root, governance, checker):
         raise checker.CheckError("duplicate_rule_id")
     allow = common_config["allow"] + local_config["allow"]
 
-    documents = {name: checker.read(root, name) for name in local_config["targets"]}
+    documents = {
+        name: read_project_document(root, name, checker) for name in local_config["targets"]
+    }
     link_targets = {
         "engineering-governance/" + name: text for name, text in references.items()
     }

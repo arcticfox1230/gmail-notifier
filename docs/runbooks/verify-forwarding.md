@@ -1,0 +1,93 @@
+# 試験環境で転送を検証する
+
+## 適用範囲
+
+GAS・Gmail・Discord を接続して、[承認済みの T1〜T4](../mvp-plan.md#検証項目) を確認する手順。検証する短縮コミット ID と実行結果は[案件の実施記録](../mvp-plan.md#task-002--架空メールで初回-mvp-を検証)に記録する。
+
+ブラウザを使う本人の作業は、試験環境の準備、Google の認可、Webhook URL の直接登録、架空メールの送受信確認。試験を始めると、試験 Gmail のラベルが変わり、試験 Discord に架空メールの内容が投稿される。実 URL・アカウント情報・実メールの内容は共有せず、投稿数とラベルの状態を使って判定する。 [作業と権限](../../AGENTS.md#作業と権限)
+
+## 試験環境の準備
+
+1. 受信用 Gmail と、別のアドレスとして送信できる差出人 A・B を確認する。A を許可し、B は対象外返信に使う。B を用意できない場合は T1 の対象外返信の検証を保留し、準備と独立した項目を進める。
+2. 受信用 Gmail に試験専用のカスタムラベル `GN-M3-送信待ち` と `GN-M3-送信済み` を作成する。Gmail の検索オプションで「From」に A、「件名」に今回の試験識別子（例 `GNM3Q2`）を入力し、ラベル `GN-M3-送信待ち` を付けるフィルタを作る。フィルタ作成時、既存の一致メールへの一括適用は選択しない。 [Gmail のフィルタ作成](https://support.google.com/mail/answer/6579?hl=ja)
+3. Discord で本人だけが閲覧できる試験用テキストチャンネル `gmail-notifier-test` を用意する。サーバーオーナー・管理者権限を持つメンバーと、チャンネルの「チャンネルを見る」権限を確認する。サーバー設定の「連携サービス」→「ウェブフック」で試験用 Webhook を作成し、対象チャンネルを指定する。 [Discord のロールと権限](https://support.discord.com/hc/en-us/articles/214836687-Discord-Roles-and-Permissions) · [Discord の Webhook 作成](https://support.discord.com/hc/en-us/articles/228383668-Intro-to-Webhooks)
+4. 受信用 Gmail と同じ Google アカウントで Apps Script を開き、独立した `gmail-notifier-test` プロジェクトを作る。検証対象版の `src/Code.gs` を既定の `Code.gs` に、`src/Message.gs` を追加した `Message.gs` に貼り付ける。「プロジェクトの設定」でマニフェストを表示する項目を有効にし、`appsscript.json` を同じ版の `src/appsscript.json` の内容で置き換える。保存後にエディタの「サービス」に Gmail が表示されることを確認する。 [GAS のプロジェクト作成](https://developers.google.com/apps-script/guides/projects#create_a_standalone_project) · [マニフェストの表示](https://developers.google.com/apps-script/concepts/manifests)
+5. 試験プロジェクトの「プロジェクトの設定」→「スクリプト プロパティ」で、`ALLOWED_SENDERS` に A、`PENDING_LABEL` と `SENT_LABEL` に手順2のラベル名、`DISCORD_WEBHOOK_URL` に手順3の URL を直接登録する。開始時刻とトリガーは T1 の順番で設定する。 [設定値の定義](../configuration.md#script-properties) · [Script Properties の設定](https://developers.google.com/apps-script/guides/properties#manage_script_properties_manually)
+
+この段階の準備完了は、本人のみのチャンネル、Gmail のラベルとフィルタ、受信用アカウントの試験 GAS と Gmail サービスを確認できること。投稿先・アカウント・プロジェクトが想定と異なる場合は、その場で止めて症状を共有する。
+
+## T1 対象判定と定期実行
+
+1. トリガーがない状態で、A から受信用 Gmail に件名「試験識別子 T1-OLD」の架空メールを送る。「送信待ち」が付き、受信済みであることを確認する。
+2. その受信より後の日本時間を `START_AT` に設定する。Mac のターミナルで現在時刻を下記の形式で取得できる。
+
+```sh
+TZ=Asia/Tokyo date '+%Y-%m-%dT%H:%M:%S+09:00'
+```
+
+3. エディタで `forwardPendingMail` を手動で1回実行し、認可が必要な場合は試験の受信用 Google アカウントで行う。この時点では T1-OLD のみなので、投稿0件と「送信待ち」の維持を確認する。認可に失敗した場合や投稿があった場合は、後続を止める。
+4. A から件名「試験識別子 T1-OK」の新着を受信用 Gmail に送る。B を使える場合は B を CC に入れ、B で全員に返信する。受信用 Gmail で同じスレッドに入ること、B の返信に自動でラベルが付かないことを確認した後、B の返信1通だけに「送信待ち」を付ける。1通ずつ操作するときはスレッド表示を OFF にする。 [Gmail のスレッド表示](https://support.google.com/mail/answer/5900?hl=ja)
+5. 試験 GAS の「トリガー」から、`forwardPendingMail`、時間主導型、分ベースのタイマー、15分間隔を指定して追加する。自動実行を1回確認するまで手動で実行しない。T1-OK は Discord に1件投稿され、Gmail に「送信済み」が付き「送信待ち」が外れることを確認する。T1-OLD と B の返信は投稿0件で「送信待ち」のまま残る。B を使えなかった場合の T1 は一部確認とする。 [トリガーの管理](https://developers.google.com/apps-script/guides/triggers/installable)
+6. 自動実行の時刻と結果を記録する。T2・T3 を手動で観測する間は、今回追加した試験トリガーを外す。
+
+## 整形エラーの切り分け
+
+ログの `stage` が `message_format` の場合は、試験トリガーを外し、診断に使うコミットの `src/Code.gs` と `src/Message.gs` を同じ試験プロジェクトに両方反映する。現在のスクリプト プロパティとラベルを保ち、エディタで **`inspectPendingMail`** を1回実行する。対象メールは Gmail から読み、整形する。成功しても Discord 投稿や Gmail のラベル更新は行わない。
+
+| 結果 | 判断と次の行動 |
+| --- | --- |
+| `event: format_inspection`、`prepared: 1`、`failed: 0` | 対象の1通を整形できた。試験チャンネルに既存の投稿がないことを確認し、試験トリガーで T1 の到達とラベル更新を確認する |
+| `failed: 1` | `failures` の `stage` と `code` を共有して止める。`FORMATTER_NOT_LOADED` は反映したスクリプトの確認、`BODY_PART_FETCH_FAILED`・`BODY_BASE64_INVALID`・`BODY_CHARSET_UNREADABLE` などは本文処理の切り分けに使う |
+| `prepared: 0` または `status` がある | 対象メールの「送信待ち」、差出人、開始日時と実行状態を確認する。0件だけでは整形の成功にならない |
+
+## T2 投稿形式と文字数
+
+1. A から、件名「試験識別子 T2-SHORT」、本文「架空の本文🙂 @everyone https://example.com/」で送る。
+2. 長さ境界の件名と本文は、Mac のターミナルで下記を実行して作る。最初の引数を A のアドレスに、2番目を設定した識別子に変更する。出力された **件名** と **本文** を別々にコピーし、A から受信用 Gmail へ2通送る。メールの作成はプレーンテキストを使い、署名・引用文を含めない。境界の調整に使うのは架空本文の文字数と、表示する差出人の文字数だけ。
+
+```sh
+node - 'notice@example.test' 'GNM3Q2' <<'NODE'
+const [address, prefix] = process.argv.slice(2);
+if (!address || !/^[A-Z0-9]+$/.test(prefix || '')) {
+  throw new Error('A のアドレスと英大文字・数字の試験識別子を指定してください。');
+}
+const sender = address.trim().replace(/@([^@]+)$/, (_, domain) => '@' + domain.toLowerCase())
+  .replace(/[\\\x60*_~|>\[\]#]/g, '\\$&');
+for (const [name, target] of [['EXACT', 2000], ['OVER', 2001]]) {
+  const subject = prefix + ' T2-' + name;
+  const heading = '件名: ' + subject + '\n差出人: ' + sender +
+    '\n受信日時: 2026-01-01 00:00:00 JST\n\n本文:\n';
+  const count = target - heading.length;
+  const lines = Math.floor((count - 1) / 31);
+  const body = ('あ'.repeat(30) + '\n').repeat(lines) + 'あ'.repeat(count - lines * 31 - 1) + '終';
+  console.log('件名: ' + subject + '\n本文の先頭から「終」までをコピー\n' + body + '\n');
+}
+NODE
+```
+
+3. 試験 GAS で `forwardPendingMail` を手動実行する。3通とも件名・差出人・受信日時・本文が読め、SHORT は日本語と絵文字が表示され、メンション通知とリンクプレビューが発生しないことを確認する。EXACT は末尾に「終」が表示され、`Truncated...` は付かない。OVER の末尾は `Truncated...`。それぞれの投稿テキストだけを Discord からコピーできる場合は、下記で改行を正規化して文字数を数える。コマンドはコピー内容を表示せず、文字数だけを出す。
+
+```sh
+pbpaste | node -e 'let s="";process.stdin.setEncoding("utf8");process.stdin.on("data",x=>s+=x);process.stdin.on("end",()=>console.log(s.replace(/\r\n?/g,"\n").replace(/\n$/,"").length))'
+```
+
+EXACT の目安は2,000、OVER は末尾表示を含め2,000以下。差出人や件名の実際の表示が試験データと違う場合は境界の前提を確認し、その結果をそのまま合格にしない。
+
+## T3 送信失敗後の復旧と再送
+
+1. 試験トリガーが外れていることを確認する。A から件名「試験識別子 T3-RETRY」の架空メールを1通送り、「送信待ち」を確認する。
+2. 試験 GAS の `DISCORD_WEBHOOK_URL` を、`https://discord.com/api/webhooks/` の後ろに `0/TEST_INVALID` を連結した架空の宛先に変更する。手動実行を1回行い、処理段階 `discord`、コード `POST_NOT_CONFIRMED` と HTTP 400・401・403・404 のいずれかを確認する。Discord の投稿は0件で、Gmail は「送信待ち」のまま。応答未取得や結果不明の場合は再実行前に試験チャンネルを確認する。
+3. Discord の試験用 Webhook 画面から正しい URL を再コピーし、試験 GAS のプロパティへ直接戻す。手動実行し、T3-RETRY の投稿が1件増え「送信済み」に変わることを確認する。続けて通常の手動実行では増加0件を確認する。
+4. スレッド表示を OFF にして T3-RETRY の1通から「送信済み」を外し、「送信待ち」を付ける。手動実行して同じ件名が1件だけ増え、「送信済み」に戻れば合格。試験終了まで時間主導型トリガーを外した状態を保つ。
+
+## T4 閲覧権限と秘密情報
+
+- 試験チャンネルの閲覧者が本人だけで、Webhook の送信先がそのチャンネルになっていることを確認する。サーバーオーナー・管理者権限・チャンネルの表示権限を照合する。
+- T1〜T3 の実行詳細で、件数、所要時間または実行時刻、処理段階・定型エラーの範囲だけが残ることを確認する。Webhook URL、差出人の実アドレス、本文・件名、任意の HTTP 応答本文が記録されていた場合は試験トリガーを止める。結果には有無だけを記す。
+- Codex が検証対象コミットと予定差分に秘密情報が含まれないかを照合する。試験と本番の Webhook の実値は、本人が GAS の設定画面に直接登録する。
+
+## 結果の共有と中断
+
+共有するのは試験識別子、対象コミット、実行時刻（日本時間）、T1〜T4 各項目の投稿件数・ラベルの確認結果・判定。失敗時は GAS の定型コードと、表示された場合は HTTP 状態を添える。Webhook URL、元メール、投稿本文、プロパティ一覧、実行ログ全体は共有しない。
+
+意図しない投稿、権限の相違、本文や秘密情報のログ混入があれば、試験トリガーを外し、手動実行も止める。T3 で架空の URL を設定したまま中断した場合は、試験用 URL を GAS に直接復元するか、停止した状態で次の判断を待つ。結果は[案件の実施記録](../mvp-plan.md#task-002--架空メールで初回-mvp-を検証)へ戻す。

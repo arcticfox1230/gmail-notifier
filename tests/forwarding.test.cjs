@@ -83,7 +83,7 @@ function harness(messages, options = {}) {
       };
     } },
     Utilities: {
-      base64DecodeWebSafe: value => Buffer.from(value, 'base64url'),
+      base64DecodeWebSafe: options.decodeBody || (value => Buffer.from(value, 'base64url')),
       base64Decode: value => Buffer.from(value, 'base64'),
       newBlob: bytes => ({ getDataAsString: () => Buffer.from(bytes).toString('utf8') }),
       formatDate: (_, timezone) => {
@@ -95,7 +95,10 @@ function harness(messages, options = {}) {
   for (const script of scripts) {
     vm.runInContext(script, context);
   }
-  return { run: context.forwardPendingMail, format: context.formatDiscordContent_, calls, logs, properties };
+  return {
+    run: context.forwardPendingMail, inspect: context.inspectPendingMail,
+    format: context.formatDiscordContent_, calls, logs, properties,
+  };
 }
 
 test('snapshot pages before updating labels and retrieve full messages only after eligibility', () => {
@@ -196,4 +199,27 @@ test('skip if the lock is held and reject invalid configuration before reading G
   const invalid = harness(messages, { properties: { START_AT: '2026-02-30T00:00:00Z' } });
   assert.throws(invalid.run, /INVALID_START_AT/);
   assert.deepEqual(invalid.calls, [{ action: 'release' }]);
+});
+
+test('inspect eligible pending messages without posting or updating labels', () => {
+  const messages = { one: mail('診断対象'), other: mail('対象外', { from: 'other@example.test' }) };
+  const { inspect, calls, logs } = harness(messages);
+  inspect();
+  assert.deepEqual(logs, [{
+    event: 'format_inspection', prepared: 1, skipped: 1, failed: 0, deferred: false, failures: [],
+  }]);
+  assert.deepEqual(messages.one.labelIds, [pending]);
+  assert.deepEqual(calls.filter(call => ['post', 'modify'].includes(call.action)), []);
+});
+
+test('inspect a body decode failure with a fixed code and no raw exception', () => {
+  const { inspect, calls, logs } = harness({ one: mail('診断対象') }, {
+    decodeBody: () => { throw new Error('RAW_SERVICE_MESSAGE'); },
+  });
+  assert.throws(inspect, /FORMAT_INSPECTION_INCOMPLETE/);
+  assert.deepEqual(logs[0].failures, [{
+    stage: 'message_format', code: 'BODY_BASE64_INVALID', httpStatus: null, count: 1,
+  }]);
+  assert.doesNotMatch(JSON.stringify(logs), /RAW_SERVICE_MESSAGE|診断対象/);
+  assert.deepEqual(calls.filter(call => ['post', 'modify'].includes(call.action)), []);
 });

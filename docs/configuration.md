@@ -6,6 +6,8 @@
 
 手動実行の関数と15分間隔の時間主導型トリガーには、同じ `forwardPendingMail` を指定する。トリガーの設定は試験環境と本番環境でそれぞれ行う。 [GAS のインストール型トリガー](https://developers.google.com/apps-script/guides/triggers/installable)
 
+試験時の `inspectPendingMail` は、対象メールを投稿形式に整形して結果の件数と定型コードを記録する。診断では Discord 投稿と Gmail のラベル更新を行わない。 [整形エラーの切り分け](runbooks/verify-forwarding.md#整形エラーの切り分け)
+
 ## Script Properties
 
 表の値は説明用。本人が GAS のプロジェクト設定へ実値を登録する。

@@ -72,9 +72,11 @@ function messageBody_(payload, id) {
 function readBodyPart_(part, id) {
   // Gmail API は、添付ファイル名のない本文パートにも別取得用の ID を返す場合がある。
   const body = part.body || {};
-  const data = body.data ?? (body.attachmentId
-    ? Gmail.Users.Messages.Attachments.get('me', id, body.attachmentId).data
-    : '');
+  let data = body.data;
+  if (!data && body.attachmentId) {
+    data = formatStep_('BODY_PART_FETCH_FAILED', () =>
+      Gmail.Users.Messages.Attachments.get('me', id, body.attachmentId).data);
+  }
   if (!data && (body.attachmentId || body.size > 0)) {
     throw new ForwardingFailure_('gmail_body', 'BODY_DATA_UNAVAILABLE');
   }
@@ -82,8 +84,10 @@ function readBodyPart_(part, id) {
     return '';
   }
   const charset = firstHeader_(part, 'Content-Type').match(/;\s*charset\s*=\s*(?:"([^"]+)"|([^;\s]+))/i);
-  const bytes = Utilities.base64DecodeWebSafe(data.padEnd(Math.ceil(data.length / 4) * 4, '='));
-  return Utilities.newBlob(bytes).getDataAsString(charset?.[1] || charset?.[2] || 'UTF-8');
+  const bytes = formatStep_('BODY_BASE64_INVALID', () =>
+    Utilities.base64DecodeWebSafe(data.padEnd(Math.ceil(data.length / 4) * 4, '=')));
+  return formatStep_('BODY_CHARSET_UNREADABLE', () =>
+    Utilities.newBlob(bytes).getDataAsString(charset?.[1] || charset?.[2] || 'UTF-8'));
 }
 
 function htmlToText_(html) {
@@ -136,11 +140,24 @@ function textPrefix_(text, limit) {
   return prefix;
 }
 
+function formatStep_(code, action) {
+  try {
+    return action();
+  } catch (error) {
+    if (error instanceof ForwardingFailure_) {
+      throw error;
+    }
+    throw new ForwardingFailure_('message_format', code);
+  }
+}
+
 function formatDiscordContent_(message, sender, id) {
-  const body = escapeDiscordText_(messageBody_(message.payload, id)).trim() || '（本文なし）';
-  const subject = escapeDiscordText_(decodeSubject_(firstHeader_(message.payload, 'Subject'))
-    .replace(/\s+/g, ' ').trim()) || '（件名なし）';
-  const received = Utilities.formatDate(new Date(Number(message.internalDate)), 'Asia/Tokyo', "yyyy-MM-dd HH:mm:ss 'JST'");
+  const body = formatStep_('BODY_FORMAT_FAILED', () =>
+    escapeDiscordText_(messageBody_(message.payload, id)).trim()) || '（本文なし）';
+  const subject = formatStep_('SUBJECT_FORMAT_FAILED', () =>
+    escapeDiscordText_(decodeSubject_(firstHeader_(message.payload, 'Subject')).replace(/\s+/g, ' ').trim())) || '（件名なし）';
+  const received = formatStep_('RECEIVED_DATE_FORMAT_FAILED', () =>
+    Utilities.formatDate(new Date(Number(message.internalDate)), 'Asia/Tokyo', "yyyy-MM-dd HH:mm:ss 'JST'"));
   const beforeSubject = '件名: ';
   const afterSubject = `\n差出人: ${escapeDiscordText_(sender)}\n受信日時: ${received}\n\n本文:\n`;
   const minimumBody = Math.min(body.length, TRUNCATION_SUFFIX_.length + 2);

@@ -90,3 +90,33 @@ class CheckDocsTests(unittest.TestCase):
             "event": "documentation_check_failed",
             "code": "check_unavailable",
         })
+
+    def add_runbook(self):
+        name = "docs/runbooks/verify-forwarding.md"
+        self.files[self.root, "docs/glossary.md"] = self.glossary(
+            "固有", "TERM-11", ["docs/glossary.md", "AGENTS.md", name]
+        )
+        self.files[self.root, "AGENTS.md"] += "[手順](docs/runbooks/verify-forwarding.md#実行)\n"
+        self.files[self.root / "docs/runbooks", "verify-forwarding.md"] = (
+            "# 手順\n\n## 実行\n\n[用語集](../glossary.md#定義)\n"
+        )
+
+    def test_listed_runbook_and_links_are_checked(self):
+        self.add_runbook()
+        code, result = self.run_check()
+        self.assertEqual((code, result["files"], result["issue_count"]), (0, 3, 0))
+
+        key = (self.root / "docs/runbooks", "verify-forwarding.md")
+        self.files[key] += "\n固有旧称を検出する。\n"
+        code, result = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertEqual(result["issues"][0]["file"], "docs/runbooks/verify-forwarding.md")
+
+    def test_reject_symlink_in_runbook_path(self):
+        self.add_runbook()
+        for path in (self.root / "docs", self.root / "docs/runbooks"):
+            with self.subTest(path=path), patch.object(
+                Path, "is_symlink", autospec=True, side_effect=lambda candidate: candidate == path
+            ):
+                code, result = self.run_check()
+                self.assertEqual((code, result["code"]), (2, "check_unavailable"))
