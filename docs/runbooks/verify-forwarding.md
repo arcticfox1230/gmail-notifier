@@ -37,8 +37,58 @@ TZ=Asia/Tokyo date '+%Y-%m-%dT%H:%M:%S+09:00'
 | 結果 | 判断と次の行動 |
 | --- | --- |
 | `event: format_inspection`、`prepared: 1`、`failed: 0` | 対象の1通を整形できた。試験チャンネルに既存の投稿がないことを確認し、試験トリガーで T1 の到達とラベル更新を確認する |
-| `failed: 1` | `failures` の `stage` と `code` を共有して止める。`FORMATTER_NOT_LOADED` は反映したスクリプトの確認、`BODY_PART_FETCH_FAILED`・`BODY_BASE64_INVALID`・`BODY_CHARSET_UNREADABLE` などは本文処理の切り分けに使う |
+| `failed: 1` | `failures` の `stage` と `code` を共有して止める。`FORMATTER_NOT_LOADED` は反映したスクリプトの確認に使う。本文の `BODY_DATA_TYPE_UNSUPPORTED` は入力型、`BODY_BASE64_INVALID` は表記、`BODY_BASE64_DECODE_FAILED` はデコーダー、`BODY_CHARSET_UNREADABLE` は文字コード変換の異常を示す |
 | `prepared: 0` または `status` がある | 対象メールの「送信待ち」、差出人、開始日時と実行状態を確認する。0件だけでは整形の成功にならない |
+
+## 試験用 GAS に clasp で修正版を反映
+
+OAuth 認可、試験プロジェクトの指定、反映は本人が行う。Google 公式パッケージ `@google/clasp` の版を指定して起動する。下記の手順は本文デコード修正のように `Message.gs` だけを更新する場合に使う。同じ試験版で複数のソースを更新する場合は、更新するすべてのファイルを照合する。 [Google の clasp 手順](https://developers.google.com/apps-script/guides/clasp) · [公式 CLI のコマンド](https://github.com/google/clasp)
+
+1. Mac のターミナルで Google 公式 CLI が `3.4.1` と表示されることを確認する。
+
+```sh
+npx --yes --package=@google/clasp@3.4.1 -- clasp --version
+```
+
+2. 同じターミナルで、試験用 OAuth ファイルの保存先を用意する。試験受信用 Google アカウントで [Apps Script のユーザー設定](https://script.google.com/home/usersettings) を開き、Google Apps Script API を有効にする。次のコマンドは試験用の認証ファイルをリポジトリ外に保存する。認可の画面で試験受信用のアカウントを選ぶ。
+
+```sh
+umask 077
+```
+
+```sh
+mkdir -p "$HOME/.config/gmail-notifier/temporary"
+```
+
+```sh
+npx --yes --package=@google/clasp@3.4.1 -- clasp --auth "$HOME/.config/gmail-notifier/temporary/clasp-test.json" login
+```
+
+3. 試験 GAS の歯車アイコン「プロジェクトの設定」でスクリプト ID を取得し、一時ディレクトリへそのプロジェクトのコードを取得する。以下の仮値だけを試験用の ID に置き換える。取得に失敗した場合は後続を止める。
+
+```sh
+cd "$(mktemp -d /private/tmp/gmail-notifier-clasp.XXXXXXXX)"
+```
+
+```sh
+npx --yes --package=@google/clasp@3.4.1 -- clasp --auth "$HOME/.config/gmail-notifier/temporary/clasp-test.json" clone-script '試験用のスクリプトID'
+```
+
+4. 取得したファイルが `Code.js`、`Message.js`、`appsscript.json` の3つであることを確認する。試験用の時間主導型トリガーが外れていることを確認し、修正版の Message を取得先のファイルへコピーする。元の GAS プロジェクトを同時に編集している場合は、反映前に止めて取得状態を照合する。
+
+```sh
+cp /Users/ykawamata/Development/gmail-notifier/src/Message.gs ./Message.js
+```
+
+```sh
+npx --yes --package=@google/clasp@3.4.1 -- clasp --auth "$HOME/.config/gmail-notifier/temporary/clasp-test.json" show-file-status
+```
+
+5. 対象が上記の3ファイルだけなら反映する。反映後、試験 GAS エディタで `inspectPendingMail` を実行する。失敗時は定型コードと件数を共有し、OAuth ファイルの内容、Webhook URL、エディタに表示された実データは共有しない。
+
+```sh
+npx --yes --package=@google/clasp@3.4.1 -- clasp --auth "$HOME/.config/gmail-notifier/temporary/clasp-test.json" push
+```
 
 ## T2 投稿形式と文字数
 

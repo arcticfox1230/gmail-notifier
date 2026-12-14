@@ -73,21 +73,45 @@ function readBodyPart_(part, id) {
   // Gmail API は、添付ファイル名のない本文パートにも別取得用の ID を返す場合がある。
   const body = part.body || {};
   let data = body.data;
-  if (!data && body.attachmentId) {
+  if ((!data || data.length === 0) && body.attachmentId) {
     data = formatStep_('BODY_PART_FETCH_FAILED', () =>
       Gmail.Users.Messages.Attachments.get('me', id, body.attachmentId).data);
   }
-  if (!data && (body.attachmentId || body.size > 0)) {
-    throw new ForwardingFailure_('gmail_body', 'BODY_DATA_UNAVAILABLE');
-  }
-  if (!data) {
+  if (!data || data.length === 0) {
+    if (body.attachmentId || body.size > 0) {
+      throw new ForwardingFailure_('gmail_body', 'BODY_DATA_UNAVAILABLE');
+    }
     return '';
   }
   const charset = firstHeader_(part, 'Content-Type').match(/;\s*charset\s*=\s*(?:"([^"]+)"|([^;\s]+))/i);
-  const bytes = formatStep_('BODY_BASE64_INVALID', () =>
-    Utilities.base64DecodeWebSafe(data.padEnd(Math.ceil(data.length / 4) * 4, '=')));
+  const bytes = gmailBodyBytes_(data);
   return formatStep_('BODY_CHARSET_UNREADABLE', () =>
     Utilities.newBlob(bytes).getDataAsString(charset?.[1] || charset?.[2] || 'UTF-8'));
+}
+
+function gmailBodyBytes_(data) {
+  const isByteView = typeof ArrayBuffer !== 'undefined' &&
+    ArrayBuffer.isView(data) && Number.isInteger(data.length);
+  if (Array.isArray(data) || isByteView) {
+    const bytes = Array.from(data);
+    if (bytes.some(byte => !Number.isInteger(byte) || byte < -128 || byte > 255)) {
+      throw new ForwardingFailure_('message_format', 'BODY_BYTES_INVALID');
+    }
+    return bytes.map(byte => byte > 127 ? byte - 256 : byte);
+  }
+  if (typeof data !== 'string' && !(data instanceof String)) {
+    throw new ForwardingFailure_('message_format', 'BODY_DATA_TYPE_UNSUPPORTED');
+  }
+
+  // Gmail の Base64URL を標準 Base64 にそろえてから Utilities でデコードする。
+  const encoded = String(data).replace(/[ \t\r\n]/g, '');
+  const match = encoded.match(/^([A-Za-z0-9+/_-]+)(={0,2})$/);
+  const padding = match ? (4 - match[1].length % 4) % 4 : 0;
+  if (!match || padding === 3 || (match[2].length && match[2].length !== padding)) {
+    throw new ForwardingFailure_('message_format', 'BODY_BASE64_INVALID');
+  }
+  const standard = match[1].replace(/-/g, '+').replace(/_/g, '/') + '='.repeat(padding);
+  return formatStep_('BODY_BASE64_DECODE_FAILED', () => Utilities.base64Decode(standard));
 }
 
 function htmlToText_(html) {

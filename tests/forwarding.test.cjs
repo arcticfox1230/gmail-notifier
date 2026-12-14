@@ -83,8 +83,7 @@ function harness(messages, options = {}) {
       };
     } },
     Utilities: {
-      base64DecodeWebSafe: options.decodeBody || (value => Buffer.from(value, 'base64url')),
-      base64Decode: value => Buffer.from(value, 'base64'),
+      base64Decode: options.decodeBody || (value => Buffer.from(value, 'base64')),
       newBlob: bytes => ({ getDataAsString: () => Buffer.from(bytes).toString('utf8') }),
       formatDate: (_, timezone) => {
         assert.equal(timezone, 'Asia/Tokyo');
@@ -218,8 +217,40 @@ test('inspect a body decode failure with a fixed code and no raw exception', () 
   });
   assert.throws(inspect, /FORMAT_INSPECTION_INCOMPLETE/);
   assert.deepEqual(logs[0].failures, [{
-    stage: 'message_format', code: 'BODY_BASE64_INVALID', httpStatus: null, count: 1,
+    stage: 'message_format', code: 'BODY_BASE64_DECODE_FAILED', httpStatus: null, count: 1,
   }]);
   assert.doesNotMatch(JSON.stringify(logs), /RAW_SERVICE_MESSAGE|診断対象/);
   assert.deepEqual(calls.filter(call => ['post', 'modify'].includes(call.action)), []);
+});
+
+test('normalize Base64URL and standard Base64 for a body with line breaks and punctuation', () => {
+  const body = '短いテスト🙂\n標準の本文\n///xyz/;@#$%^&*()_';
+  const sample = Buffer.from(body);
+  const standard = sample.toString('base64');
+  const urlSafe = sample.toString('base64url');
+  const wrapped = standard.slice(0, 20) + '\r\n' + standard.slice(20);
+  const { format } = harness({}, { decodeBody: value => {
+    assert.equal(value, standard);
+    return Buffer.from(value, 'base64');
+  } });
+  for (const data of [urlSafe, standard, wrapped, Array.from(sample), Int8Array.from(sample)]) {
+    const message = mail('');
+    message.payload.body = { data, size: sample.length };
+    const result = format(message, allowedSender, 'one');
+    assert.match(result, /短いテスト🙂\n標準の本文\n\/\/\/xyz\//);
+    assert.doesNotMatch(result, /Truncated\.\.\./);
+  }
+});
+
+test('inspect malformed body input without posting or decoding it', () => {
+  const one = mail('');
+  one.payload.body = { data: 'YQ=!', size: 1 };
+  let decodeAttempts = 0;
+  const damaged = harness({ one }, { decodeBody: () => { decodeAttempts++; } });
+  assert.throws(damaged.inspect, /FORMAT_INSPECTION_INCOMPLETE/);
+  assert.deepEqual(damaged.logs[0].failures, [{
+    stage: 'message_format', code: 'BODY_BASE64_INVALID', httpStatus: null, count: 1,
+  }]);
+  assert.equal(decodeAttempts, 0);
+  assert.deepEqual(damaged.calls.filter(call => ['post', 'modify'].includes(call.action)), []);
 });
