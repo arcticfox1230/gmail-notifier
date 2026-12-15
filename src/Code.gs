@@ -170,6 +170,12 @@ function readConfig_(values) {
     throw new ForwardingFailure_('configuration', 'INVALID_DISCORD_WEBHOOK_URL');
   }
 
+  const mentionUserId = (values.DISCORD_MENTION_USER_ID || '').trim();
+  if (mentionUserId && (!/^[1-9]\d{0,19}$/.test(mentionUserId) ||
+      (mentionUserId.length === 20 && mentionUserId > '18446744073709551615'))) {
+    throw new ForwardingFailure_('configuration', 'INVALID_DISCORD_MENTION_USER_ID');
+  }
+
   const senders = (values.ALLOWED_SENDERS || '').split(',').map(normalizeAddress_);
   if (senders.some(address => !address)) {
     throw new ForwardingFailure_('configuration', 'INVALID_ALLOWED_SENDERS');
@@ -190,7 +196,7 @@ function readConfig_(values) {
   if (!pendingLabel || !sentLabel || pendingLabel === sentLabel) {
     throw new ForwardingFailure_('configuration', 'INVALID_LABEL_NAMES');
   }
-  return { webhook, senders: new Set(senders), startAt, pendingLabel, sentLabel };
+  return { webhook, mentionUserId, senders: new Set(senders), startAt, pendingLabel, sentLabel };
 }
 
 function resolveLabels_(config) {
@@ -264,12 +270,12 @@ function forwardMessage_(id, config, labels, discord) {
     if (typeof formatDiscordContent_ !== 'function') {
       throw new ForwardingFailure_(stage, 'FORMATTER_NOT_LOADED');
     }
-    const content = formatDiscordContent_(message, sender, id);
+    const content = formatDiscordContent_(message, sender, id, config.mentionUserId);
     if (!discord) {
       return true;
     }
     stage = 'discord';
-    postDiscord_(config.webhook, content, discord);
+    postDiscord_(config, content, discord);
 
     stage = 'gmail_label_update';
     Gmail.Users.Messages.modify({ addLabelIds: [labels.sent], removeLabelIds: [labels.pending] }, 'me', id);
@@ -289,12 +295,16 @@ function discordBlockKey_(webhook) {
   return `DISCORD_WEBHOOK_BLOCK_${key}`;
 }
 
-function postDiscord_(webhook, content, discord) {
+function postDiscord_({ webhook, mentionUserId }, content, discord) {
+  const allowedMentions = { parse: [] };
+  if (mentionUserId) {
+    allowedMentions.users = [mentionUserId];
+  }
   discord.postAttempts++;
   const response = UrlFetchApp.fetch(`${webhook}?wait=true`, {
     method: 'post',
     contentType: 'application/json',
-    payload: JSON.stringify({ content, allowed_mentions: { parse: [] }, flags: 4 }),
+    payload: JSON.stringify({ content, allowed_mentions: allowedMentions, flags: 4 }),
     followRedirects: false,
     muteHttpExceptions: true,
   });

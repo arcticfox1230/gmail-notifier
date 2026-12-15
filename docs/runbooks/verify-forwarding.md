@@ -42,7 +42,7 @@ TZ=Asia/Tokyo date '+%Y-%m-%dT%H:%M:%S+09:00'
 
 ## 試験用 GAS に clasp で修正版を反映
 
-OAuth 認可、試験プロジェクトの指定、反映は本人が行う。Google 公式パッケージ `@google/clasp` の版を指定して起動する。下記の手順のコピー例は `Message.gs` を更新する場合を示す。`Code.gs` を更新する場合は、同じ手順でリポジトリの `src/Code.gs` を取得した `Code.js` にコピーする。同じ試験版で複数のソースを更新する場合は、更新するすべてのファイルを照合する。 [Google の clasp 手順](https://developers.google.com/apps-script/guides/clasp) · [公式 CLI のコマンド](https://github.com/google/clasp)
+OAuth 認可、試験プロジェクトの指定、反映は本人が行う。Google 公式パッケージ `@google/clasp` の版を指定して起動する。反映版に対応するソースとマニフェストを照合し、`Code.gs` の先頭行で試験用のプロジェクト名と短縮コミット ID を確認できるようにする。 [Google の clasp 手順](https://developers.google.com/apps-script/guides/clasp) · [公式 CLI のコマンド](https://github.com/google/clasp)
 
 1. Mac のターミナルで Google 公式 CLI が `3.4.1` と表示されることを確認する。
 
@@ -50,18 +50,14 @@ OAuth 認可、試験プロジェクトの指定、反映は本人が行う。Go
 npx --yes --package=@google/clasp@3.4.1 -- clasp --version
 ```
 
-2. 同じターミナルで、試験用 OAuth ファイルの保存先を用意する。試験受信用 Google アカウントで [Apps Script のユーザー設定](https://script.google.com/home/usersettings) を開き、Google Apps Script API を有効にする。次のコマンドは試験用の認証ファイルをリポジトリ外に保存する。認可の画面で試験受信用のアカウントを選ぶ。
+2. 試験受信用 Google アカウントで [Apps Script のユーザー設定](https://script.google.com/home/usersettings) を開き、Google Apps Script API を有効にする。clasp の `--user` で試験用の名前 `gmail-notifier-test` を指定する。認可画面で試験受信用のアカウントを選び、ログイン完了時にそのアカウントが表示されたことを確認する。clasp は認証情報をホームディレクトリに保存する。`No credentials found.` が出た場合は試験用の名前を指定してログインし、取得から再開する。 [clasp 3.4.1 の複数アカウント設定](https://github.com/google/clasp/tree/v3.4.1#multiple-user-support)
 
 ```sh
 umask 077
 ```
 
 ```sh
-mkdir -p "$HOME/.config/gmail-notifier/temporary"
-```
-
-```sh
-npx --yes --package=@google/clasp@3.4.1 -- clasp --auth "$HOME/.config/gmail-notifier/temporary/clasp-test.json" login
+npx --yes --package=@google/clasp@3.4.1 -- clasp --user gmail-notifier-test login
 ```
 
 3. 試験 GAS の歯車アイコン「プロジェクトの設定」でスクリプト ID を取得し、一時ディレクトリへそのプロジェクトのコードを取得する。以下の仮値だけを試験用の ID に置き換える。取得に失敗した場合は後続を止める。
@@ -71,28 +67,40 @@ cd "$(mktemp -d /private/tmp/gmail-notifier-clasp.XXXXXXXX)"
 ```
 
 ```sh
-npx --yes --package=@google/clasp@3.4.1 -- clasp --auth "$HOME/.config/gmail-notifier/temporary/clasp-test.json" clone-script '試験用のスクリプトID'
+npx --yes --package=@google/clasp@3.4.1 -- clasp --user gmail-notifier-test clone-script '試験用のスクリプトID'
 ```
 
-4. 取得したファイルが `Code.js`、`Message.js`、`appsscript.json` の3つであることを確認する。試験用の時間主導型トリガーが外れていることを確認し、修正版の Message を取得先のファイルへコピーする。元の GAS プロジェクトを同時に編集している場合は、反映前に止めて取得状態を照合する。
+4. 取得したファイルが `Code.js`、本文整形のスクリプト、`appsscript.json` の3つであることを確認する。試験用の時間主導型トリガーを外してから、変更対象を取得済みのファイルへコピーする。本文整形のコピー例は `message.js` を取得した場合を示す。保存先には取得時の大文字・小文字を含めたファイル名を使う。元の GAS プロジェクトを同時に編集している場合は、反映前に止めて取得状態を照合する。
 
 ```sh
-cp /Users/ykawamata/Development/gmail-notifier/src/Message.gs ./Message.js
+cp /Users/ykawamata/Development/gmail-notifier/src/Message.gs ./message.js
+```
+
+3ファイルを試験対象のコミットとそろえ、`Code.js` に識別コメントを付ける。`760dd8c` は例。別の版を反映するときは `gnm_release` にその短縮コミット ID を指定する。
+
+```sh
+gnm_release=760dd8c
+{
+  printf '// gmail-notifier-test | commit %s\n' "$gnm_release" &&
+    git -C /Users/ykawamata/Development/gmail-notifier show "${gnm_release}:src/Code.gs"
+} > Code.js.tmp && mv Code.js.tmp Code.js
 ```
 
 ```sh
-npx --yes --package=@google/clasp@3.4.1 -- clasp --auth "$HOME/.config/gmail-notifier/temporary/clasp-test.json" show-file-status
+npx --yes --package=@google/clasp@3.4.1 -- clasp --user gmail-notifier-test show-file-status
 ```
 
-5. 対象が上記の3ファイルだけなら反映する。反映後、試験 GAS エディタで `inspectPendingMail` を実行する。失敗時は定型コードと件数を共有し、OAuth ファイルの内容、Webhook URL、エディタに表示された実データは共有しない。
+5. 対象が上記の3ファイルだけなら反映する。反映後、試験 GAS エディタのプロジェクト名と `Code.gs` の先頭の識別コメントを照合し、`inspectPendingMail` を実行する。失敗時は定型コードと件数を共有し、OAuth ファイルの内容、Webhook URL、エディタに表示された実データは共有しない。
 
 ```sh
-npx --yes --package=@google/clasp@3.4.1 -- clasp --auth "$HOME/.config/gmail-notifier/temporary/clasp-test.json" push
+npx --yes --package=@google/clasp@3.4.1 -- clasp --user gmail-notifier-test push
 ```
+
+`User has not enabled the Apps Script API.` が出た場合は、clasp の認証に使った試験受信用 Google アカウントで [Apps Script のユーザー設定](https://script.google.com/home/usersettings) を開く。「Google Apps Script API」をオンにして保存する。設定は Google アカウントごとに確認する。数分待ち、`.clasp.json` のスクリプト ID が試験 GAS と一致し、準備したファイルがそろっていることを確認してから、同じディレクトリで `push` を再実行する。 [Apps Script API へのアクセスを許可する方法](https://developers.google.com/apps-script/api/how-tos/enable#grant-third-party-applications-access-to-your-script-projects)
 
 ## T2 投稿形式と文字数
 
-1. A から、件名「試験識別子 T2-SHORT」、本文「架空の本文🙂 @everyone https://example.com/」で送る。
+1. 本人へのメンションを追加した版で元の T2 を確認する場合は、`DISCORD_MENTION_USER_ID` を空にする。A から、件名「試験識別子 T2-SHORT」、本文「架空の本文🙂 @everyone https://example.com/」で送る。
 2. 長さ境界の件名と本文は、Mac のターミナルで下記を実行して作る。最初の引数を A のアドレスに、2番目を設定した識別子に変更する。出力された **件名** と **本文** を別々にコピーし、A から受信用 Gmail へ2通送る。メールの作成はプレーンテキストを使い、署名・引用文を含めない。境界の調整に使うのは架空本文の文字数と、表示する差出人の文字数だけ。
 
 ```sh
@@ -148,6 +156,10 @@ pbcopy < /Users/ykawamata/Development/gmail-notifier/src/Code.gs
 - 試験チャンネルの閲覧者が本人だけで、Webhook の送信先がそのチャンネルになっていることを確認する。サーバーオーナー・管理者権限・チャンネルの表示権限を照合する。
 - T1〜T3 の実行詳細で、件数、所要時間または実行時刻、処理段階・定型エラーの範囲だけが残ることを確認する。Webhook URL、差出人の実アドレス、本文・件名、任意の HTTP 応答本文が記録されていた場合は試験トリガーを止める。結果には有無だけを記す。
 - Codex が検証対象コミットと予定差分に秘密情報が含まれないかを照合する。試験と本番の Webhook の実値は、本人が GAS の設定画面に直接登録する。
+
+## 本人へのメンションを確認
+
+本人へのメンションを追加した版を試験 GAS に反映した後、試験用トリガーを外し、`DISCORD_MENTION_USER_ID` に本人のユーザー ID を直接登録する。A から件名「試験識別子 MENTION」、本文 `架空の本文 @everyone @here` の新規メールを1通送る。転送対象がその1通であることを確認してから `forwardPendingMail` を手動実行する。成功判定は、試験 Discord に1件届き、先頭に本人のメンションが表示され、本文の `@everyone` と `@here` が通知を発生させず、Gmail の「送信済み」が付くこと。結果は投稿件数と表示・通知の有無を共有する。 [ユーザー ID の設定](../configuration.md#script-properties)
 
 ## 結果の共有と中断
 

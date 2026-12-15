@@ -149,7 +149,9 @@ function decodeSubject_(value) {
 }
 
 function escapeDiscordText_(text) {
-  return text.replace(/\r\n?/g, '\n').replace(/\u0000/g, '').replace(/[\\`*_~|>\[\]#]/g, '\\$&');
+  return text.replace(/\r\n?/g, '\n').replace(/\u0000/g, '')
+    .replace(/<@(?=[!&]?\d+>)/g, '<@\u200B')
+    .replace(/[\\`*_~|>\[\]#]/g, '\\$&');
 }
 
 function textPrefix_(text, limit) {
@@ -175,14 +177,15 @@ function formatStep_(code, action) {
   }
 }
 
-function formatDiscordContent_(message, sender, id) {
+function formatDiscordContent_(message, sender, id, mentionUserId) {
   const body = formatStep_('BODY_FORMAT_FAILED', () =>
     escapeDiscordText_(messageBody_(message.payload, id)).trim()) || '（本文なし）';
   const subject = formatStep_('SUBJECT_FORMAT_FAILED', () =>
     escapeDiscordText_(decodeSubject_(firstHeader_(message.payload, 'Subject')).replace(/\s+/g, ' ').trim())) || '（件名なし）';
   const received = formatStep_('RECEIVED_DATE_FORMAT_FAILED', () =>
     Utilities.formatDate(new Date(Number(message.internalDate)), 'Asia/Tokyo', "yyyy-MM-dd HH:mm:ss 'JST'"));
-  const beforeSubject = '件名: ';
+  const mentionLine = mentionUserId ? `<@${mentionUserId}>\n` : '';
+  const beforeSubject = `${mentionLine}件名: `;
   const afterSubject = `\n差出人: ${escapeDiscordText_(sender)}\n受信日時: ${received}\n\n本文:\n`;
   const minimumBody = Math.min(body.length, TRUNCATION_SUFFIX_.length + 2);
   const subjectLimit = DISCORD_CONTENT_LIMIT_ - beforeSubject.length - afterSubject.length - minimumBody;

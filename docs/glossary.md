@@ -30,6 +30,7 @@
     "docs/glossary.md",
     "docs/mvp-plan.md",
     "docs/requirements.md",
+    "docs/runbooks/start-production.md",
     "docs/runbooks/verify-forwarding.md",
     "docs/validation.md"
   ],

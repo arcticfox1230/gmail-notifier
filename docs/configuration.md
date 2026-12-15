@@ -15,12 +15,15 @@
 | 設定名 | 内容 | 例 |
 | --- | --- | --- |
 | `DISCORD_WEBHOOK_URL` | 指定先の Discord Webhook URL。`discord.com` の HTTPS を使用 | `https://discord.com/api/webhooks/<ID>/<TOKEN>` |
+| `DISCORD_MENTION_USER_ID` | 任意。投稿の先頭でメンションする本人1人の Discord ユーザー ID。アカウント名やメンション記号を含めず、数字の ID を入力する | `123456789012345678`（架空値） |
 | `ALLOWED_SENDERS` | 対象とする送信元の許可リスト。複数のアドレスはカンマ区切りを使う | `notice@example.test` |
 | `START_AT` | 対象期間の開始日時。秒まで、タイムゾーンのオフセットか `Z` を付ける | `2026-12-15T09:00:00+09:00` |
 | `PENDING_LABEL` | 「送信待ち」として使う既存の Gmail カスタムラベル名 | `送信待ち` |
 | `SENT_LABEL` | 「送信済み」として使う別の既存の Gmail カスタムラベル名 | `送信済み` |
 
 Gmail フィルタが付けるラベルと差出人条件を、`PENDING_LABEL` と `ALLOWED_SENDERS` に合わせる。M3 では試験専用のラベル・送信元・Webhook を用意し、受信側の Gmail と別のメールアカウントから架空メールを送る。作業権限と秘密情報の扱いは[作業ルール](../AGENTS.md#作業と権限)を参照する。 [GAS の Properties Service](https://developers.google.com/apps-script/guides/properties)
+
+ユーザー ID は Discord の「ユーザー設定」→「詳細設定」で開発者モードを有効にした後、自分のユーザーを右クリックして「ユーザー ID をコピー」で取得する。設定が空の場合はメンションなしで投稿し、不正な形式の場合は `INVALID_DISCORD_MENTION_USER_ID` で処理を止める。受け取る通知の種類は Discord と端末の通知設定に従う。 [Discord のユーザー ID の取得](https://support.discord.com/hc/en-us/articles/206346498-Where-can-I-find-my-User-Server-Message-ID) · [Discord のメンション許可設定](https://docs.discord.com/developers/resources/message#allowed-mentions-object)
 
 ## 転送処理の判断と状態
 

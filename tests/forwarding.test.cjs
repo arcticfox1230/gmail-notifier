@@ -175,6 +175,56 @@ test('fall back to HTML and retrieve a body part stored outside payload data', (
   assert.match(posts[0].url, /\?wait=true$/);
 });
 
+test('mention only the configured user and treat mention syntax in mail as text', () => {
+  const userId = '123456789012345678';
+  const mention = '<@' + userId + '>';
+  const otherMention = '<@!987654321098765432>';
+  const roleMention = '<@&987654321098765432>';
+  const incoming = mail(mention + ' ' + otherMention + ' ' + roleMention + ' @everyone @here');
+  incoming.payload.headers[1].value = mention;
+  const fixture = harness({ one: incoming }, {
+    properties: { DISCORD_MENTION_USER_ID: ' ' + userId + ' ' },
+  });
+
+  fixture.inspect();
+  assert.equal(fixture.logs[0].prepared, 1);
+  assert.equal(fixture.calls.some(call => call.action === 'post'), false);
+  fixture.run();
+  const { request } = fixture.calls.find(call => call.action === 'post');
+  assert.deepEqual(request.allowed_mentions, { parse: [], users: [userId] });
+  assert.equal(request.flags, 4);
+  assert.equal(request.content.split('\n')[0], mention);
+  assert.deepEqual(request.content.match(/<@[!&]?\d+>/g), [mention]);
+  assert.ok(request.content.includes('<@\u200B' + userId + '\\>'));
+  assert.ok(request.content.includes('@everyone @here'));
+  assert.deepEqual(incoming.labelIds, [sent]);
+  assert.equal(JSON.stringify(fixture.logs).includes(userId), false);
+});
+
+test('account for the mention when measuring the Discord content limit', () => {
+  const { format } = harness({});
+  const userId = '123456789012345678';
+  const available = 2001 - format(mail('X'), allowedSender, 'one', userId).length;
+  const exact = format(mail('あ'.repeat(available - 1) + '終'), allowedSender, 'one', userId);
+  const tooLong = format(mail('あ'.repeat(available) + '終'), allowedSender, 'one', userId);
+  assert.equal(exact.length, 2000);
+  assert.ok(exact.endsWith('終'));
+  assert.equal(tooLong.length, 2000);
+  assert.ok(tooLong.startsWith('<@' + userId + '>\n'));
+  assert.ok(tooLong.endsWith('\nTruncated...'));
+});
+
+test('reject invalid mention settings before Gmail access without logging the supplied value', () => {
+  for (const invalid of ['123,456', '<@123456789012345678>', '18446744073709551616', '0']) {
+    const fixture = harness({ one: mail('本文') }, { properties: { DISCORD_MENTION_USER_ID: invalid } });
+    assert.throws(fixture.run, /INVALID_DISCORD_MENTION_USER_ID/);
+    assert.deepEqual(fixture.calls, [{ action: 'release' }]);
+    assert.deepEqual(fixture.logs, [{
+      event: 'forwarding', stage: 'configuration', code: 'INVALID_DISCORD_MENTION_USER_ID', elapsedMs: 0,
+    }]);
+  }
+});
+
 test('leave a failed post pending, recover on rerun and honor deliberate resend', () => {
   const messages = { one: mail('回収する本文') };
   const { run, calls, logs } = harness(messages, { statuses: [500] });

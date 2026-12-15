@@ -13,7 +13,9 @@
 
 ## 投稿内容
 
-1通につき1件、件名・差出人・受信日時・本文をテキストで投稿する。投稿全体の上限は2,000文字。表示項目、改行、末尾の表示を含めて上限に収め、本文を切り詰めた場合に `Truncated...` を末尾に付ける。添付ファイルの転送、メンション通知、リンクプレビューは対象外とする。受信日時は日本時間で表示する案とする。 [Discord Webhook の仕様](https://docs.discord.com/developers/resources/webhook#execute-webhook)
+1通につき1件、件名・差出人・受信日時・本文をテキストで投稿する。投稿全体の上限は2,000文字。表示項目、メンション行、改行、末尾の表示を含めて上限に収め、本文を切り詰めた場合に `Truncated...` を末尾に付ける。添付ファイルの転送とリンクプレビューは対象外とする。受信日時は日本時間で表示する案とする。 [Discord Webhook の仕様](https://docs.discord.com/developers/resources/webhook#execute-webhook)
+
+2026-12-15 のユーザー依頼で、設定した本人の Discord ユーザー1人へのメンションを投稿の先頭に追加する。設定が空の場合はメンションなしで投稿する。メールの件名・本文からメンションを発生させず、ユーザーの一括指定、ロール、`@everyone`、`@here` は通知対象外とする。 [Discord のメンション許可設定](https://docs.discord.com/developers/resources/message#allowed-mentions-object)
 
 ## 実行と送信状態
 
