@@ -26,7 +26,21 @@ Gmail フィルタが付けるラベルと差出人条件を、`PENDING_LABEL` �
 
 - Gmail が受け付けた受信日時 `internalDate` と、メール単位のラベルで照合する。差出人は `From` の単独メールアドレスを使い、ローカル部は完全一致、ドメインは大文字小文字を区別せずに照合・表示する。下書き、送信メール、迷惑メール、ごみ箱は対象外とする。 [Gmail API のメッセージ](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages)
 - テキスト本文を優先し、HTML 本文しかない場合は本文のテキストを抽出する。Gmail API の Base64URL は標準 Base64 に正規化してデコードする。本文データがバイト列で渡された場合は、バイト値を検査して使用する。投稿上限は UTF-16 のコード単位で保守的に数え、絵文字のサロゲートペアを途中で切らない。極端に長い件名は、ほかの表示項目と本文の容量を確保するため短縮する。 [Gmail API の MIME パート本文](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages.attachments)
-- Discord に `wait=true` で投稿し、HTTP 200 と投稿 ID を確認してから Gmail のラベルを更新する。HTTP 429 を受けた実行は中断し、再開可能時刻を内部設定 `DISCORD_RETRY_UNTIL_MS` に保持する。実行ログには件数と処理段階・定型エラー・取得できた HTTP 状態を記録する。 [Discord Webhook](https://docs.discord.com/developers/resources/webhook#execute-webhook) · [Discord のレート制限](https://docs.discord.com/developers/topics/rate-limits)
-- 429 の `failures[].rateLimit` には `scope`（`user`・`global`・`shared`・`unknown`）、`retryAfterSeconds`（有効な応答値がなければ `null`）、`retryUntilMs`（計算した再開時刻）を記録する。待機中の `rate_limit_wait` には保存済みの `retryUntilMs` を出す。記録対象はこの定型情報に限る。
+- Discord に `wait=true` で投稿し、HTTP 200 と投稿 ID を確認してから Gmail のラベルを更新する。成功応答の `X-RateLimit-Remaining` が0の場合は、そのメールを送信済みにしたうえで、`X-RateLimit-Reset-After` に従って残りを保留する。HTTP 429 の場合は `Retry-After`、なければ JSON の `retry_after` を使って実行を中断する。いずれの待機も、適用できる秒数が取得できない場合は15分とし、再開可能時刻を `DISCORD_RETRY_UNTIL_MS` に保持する。既存の待機時刻も有効期間中は引き継ぐ。 [Discord Webhook](https://docs.discord.com/developers/resources/webhook#execute-webhook) · [Discord のレート制限](https://docs.discord.com/developers/topics/rate-limits)
+- HTTP 401・403・404 を受けた Webhook は、同じ宛先への定期・手動の転送を停止し、対象メールを送信待ちに残す。停止状態は URL から内部で計算した識別子を使って保持する。正しい試験用または本番用 Webhook に戻す場合は対象のプロジェクトで URL を設定する。同じ URL の権限を修正した場合は、本人が GAS エディタで `resumeDiscordWebhook` を手動実行する。解除は対象の停止状態だけに作用し、投稿や待機期限の変更を行わない。
+
+### 問題発生時の実行ログ
+
+`postAttempts` は Discord への送信試行数、`confirmedPosts` は Discord の投稿 ID を確認した数、`sent` は Gmail のラベル更新まで完了した数。`elapsedMs` は実行時間で、`failures` には処理段階・定型コード・HTTP 状態・件数を記録する。`confirmedPosts` が `sent` より多ければ、再実行前に Discord の投稿と Gmail のラベルを照合する。
+
+| ログ | 判断と確認先 |
+| --- | --- |
+| `failures[].code` が `RATE_LIMITED` | 429 を受信した。`failures[].rateLimit` で `scope`、`responseFormat`、残り枠 `remaining`、`retrySource`、`retryAfterSeconds`、`retryUntilMs`、保存結果 `persisted` を確認する。情報を取得できない制限種別は `unknown`、秒数と残り枠は `null`。 |
+| `status` が `discord_bucket_exhausted` | 最後の投稿が許可枠を使い切った。`rateLimit` で再開時刻、`confirmedPosts` と `sent` で投稿・ラベルの結果を見る。 |
+| `status` が `rate_limit_wait` | `waitReason` は `http_429`、`bucket_exhausted`、または旧版から引き継いだ `unrecorded`。`retryInMs` は実行開始時点の残り時間。 |
+| `WEBHOOK_BLOCKED` または `status` が `webhook_blocked` | 記録された HTTP 401・403・404 を確認し、試験用または本番用 Webhook の設定を直す。 |
+| `RATE_LIMIT_STATE_FAILED` または `WEBHOOK_BLOCK_STATE_FAILED` | 保存に失敗した。該当プロジェクトのトリガーを外し、Discord の投稿と Gmail のラベルを照合してから復旧する。既に投稿を確認した件数は `confirmedPosts` に残る。 |
+
+ログには定型情報を記録する。Webhook URL、内部識別子、差出人、件名、本文、HTTP 応答本文や生ヘッダーは記録しない。
 
 運用時の合意事項は[初回 MVP の要件](requirements.md)、試験と運用開始の条件は[開発計画](mvp-plan.md)を参照する。

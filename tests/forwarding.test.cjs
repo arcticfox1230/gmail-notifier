@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
@@ -34,14 +35,24 @@ function harness(messages, options = {}) {
     ...options.properties,
   };
   const statuses = [...(options.statuses || [])];
+  const responses = [...(options.responses || [])];
+  let now = runTime;
   const lock = { tryLock: () => !options.busy, releaseLock: () => calls.push({ action: 'release' }) };
   const context = vm.createContext({
-    Date: class extends Date { static now() { return runTime; } },
+    Date: class extends Date { static now() { return now; } },
     console: { info: line => logs.push(JSON.parse(line)), error: line => logs.push(JSON.parse(line)) },
     LockService: { getScriptLock: () => lock },
     PropertiesService: { getScriptProperties: () => ({
       getProperties: () => ({ ...properties }),
-      setProperty: (key, value) => { properties[key] = value; },
+      setProperty: (key, value) => {
+        if (options.failBlockSave) throw new Error('RAW_PROPERTY_FAILURE');
+        properties[key] = value;
+      },
+      setProperties: values => {
+        if (options.failWaitSave) throw new Error('RAW_PROPERTY_FAILURE');
+        Object.assign(properties, values);
+      },
+      deleteProperty: key => { delete properties[key]; },
     }) },
     Gmail: { Users: {
       Labels: { list: () => ({ labels: [
@@ -64,6 +75,7 @@ function harness(messages, options = {}) {
         },
         modify: (request, _, id) => {
           calls.push({ action: 'modify', id });
+          if (options.failLabelUpdate) throw new Error('RAW_LABEL_FAILURE');
           const remaining = messages[id].labelIds.filter(label => !request.removeLabelIds.includes(label));
           messages[id].labelIds = [...remaining, ...request.addLabelIds];
         },
@@ -75,14 +87,16 @@ function harness(messages, options = {}) {
     } },
     UrlFetchApp: { fetch: (url, request) => {
       calls.push({ action: 'post', url, request: JSON.parse(request.payload), redirects: request.followRedirects });
-      const status = statuses.shift() ?? 200;
+      const response = responses.shift() || {};
       return {
-        getResponseCode: () => status,
-        getContentText: () => options.receipt || '{"id":"123"}',
-        getHeaders: () => options.headers ?? { 'retry-after': '60' },
+        getResponseCode: () => response.status ?? statuses.shift() ?? 200,
+        getContentText: () => response.body ?? options.receipt ?? '{"id":"123"}',
+        getHeaders: () => response.headers ?? options.headers ?? { 'retry-after': '60' },
       };
     } },
     Utilities: {
+      DigestAlgorithm: { SHA_256: 'sha256' },
+      computeDigest: (algorithm, input) => Array.from(createHash(algorithm).update(input).digest()),
       base64Decode: options.decodeBody || (value => Buffer.from(value, 'base64')),
       newBlob: bytes => ({ getDataAsString: () => Buffer.from(bytes).toString('utf8') }),
       formatDate: (_, timezone) => {
@@ -96,6 +110,7 @@ function harness(messages, options = {}) {
   }
   return {
     run: context.forwardPendingMail, inspect: context.inspectPendingMail,
+    resume: context.resumeDiscordWebhook, advanceTime: ms => { now += ms; },
     format: context.formatDiscordContent_, calls, logs, properties,
   };
 }
@@ -189,32 +204,178 @@ test('leave an unconfirmed receipt pending and respect Discord retry timing', ()
   assert.ok(Number(limited.properties.DISCORD_RETRY_UNTIL_MS) > runTime);
   assert.equal(limited.calls.filter(call => call.action === 'post').length, 1);
   assert.deepEqual(limited.logs[1], {
-    event: 'forwarding', status: 'rate_limit_wait', sent: 0, retryUntilMs: runTime + 60000,
+    event: 'forwarding', status: 'rate_limit_wait', sent: 0, postAttempts: 0, confirmedPosts: 0,
+    waitReason: 'http_429', retryUntilMs: runTime + 60000, retryInMs: 60000, elapsedMs: 0,
   });
 });
 
 test('record the Discord rate limit scope and timing without logging unrelated headers', () => {
-  const waiting = harness({ one: mail('転送対象') }, { statuses: [429], headers: {
-    'X-RateLimit-Scope': 'shared', 'Retry-After': '2.5', 'Set-Cookie': 'RAW_HEADER_VALUE',
-  } });
+  const waiting = harness({ one: mail('転送対象') }, { responses: [{
+    status: 429,
+    headers: { 'X-RateLimit-Scope': 'shared', 'Retry-After': '2.5', 'Set-Cookie': 'RAW_HEADER_VALUE' },
+    body: '{"retry_after":90,"message":"RAW_RESPONSE_VALUE"}',
+  }] });
   assert.throws(waiting.run, /FORWARDING_INCOMPLETE/);
   assert.deepEqual(waiting.logs[0].failures, [{
     stage: 'discord', code: 'RATE_LIMITED', httpStatus: 429, count: 1,
-    rateLimit: { scope: 'shared', retryAfterSeconds: 2.5, retryUntilMs: runTime + 2500 },
+    rateLimit: {
+      reason: 'http_429', scope: 'shared', responseFormat: 'json', remaining: null,
+      retrySource: 'retry_after_header', retryAfterSeconds: 2.5, retryUntilMs: runTime + 2500,
+      persisted: true,
+    },
   }]);
   assert.equal(waiting.properties.DISCORD_RETRY_UNTIL_MS, String(runTime + 2500));
-  assert.doesNotMatch(JSON.stringify(waiting.logs), /RAW_HEADER_VALUE|Set-Cookie|TEST_PLACEHOLDER/);
+  assert.doesNotMatch(JSON.stringify(waiting.logs), /RAW_HEADER_VALUE|RAW_RESPONSE_VALUE|Set-Cookie|TEST_PLACEHOLDER/);
 });
 
 test('use an unknown rate limit scope and the normal fallback for unusable headers', () => {
-  const waiting = harness({ one: mail('転送対象') }, { statuses: [429], headers: {
-    'x-ratelimit-scope': 'UNRECOGNIZED_RAW_VALUE', 'retry-after': '-1',
-  } });
+  const waiting = harness({ one: mail('転送対象') }, { responses: [{
+    status: 429,
+    headers: { 'x-ratelimit-scope': 'UNRECOGNIZED_RAW_VALUE', 'retry-after': '-1' },
+    body: '<html>RAW_RESPONSE_VALUE</html>',
+  }] });
   assert.throws(waiting.run, /FORWARDING_INCOMPLETE/);
   assert.deepEqual(waiting.logs[0].failures[0].rateLimit, {
-    scope: 'unknown', retryAfterSeconds: null, retryUntilMs: runTime + 15 * 60 * 1000,
+    reason: 'http_429', scope: 'unknown', responseFormat: 'html', remaining: null,
+    retrySource: 'fallback', retryAfterSeconds: null, retryUntilMs: runTime + 15 * 60 * 1000,
+    persisted: true,
   });
-  assert.doesNotMatch(JSON.stringify(waiting.logs), /UNRECOGNIZED_RAW_VALUE/);
+  assert.doesNotMatch(JSON.stringify(waiting.logs), /UNRECOGNIZED_RAW_VALUE|RAW_RESPONSE_VALUE/);
+});
+
+test('use JSON retry_after without a usable header and resume at the saved time', () => {
+  const messages = { one: mail('転送対象') };
+  const fixture = harness(messages, { responses: [
+    { status: 429, headers: {}, body: '{"retry_after":30.25,"global":true}' },
+    { status: 200 },
+  ] });
+  assert.throws(fixture.run, /FORWARDING_INCOMPLETE/);
+  assert.equal(fixture.logs[0].postAttempts, 1);
+  assert.equal(fixture.logs[0].confirmedPosts, 0);
+  assert.deepEqual(fixture.logs[0].failures[0].rateLimit, {
+    reason: 'http_429', scope: 'global', responseFormat: 'json', remaining: null,
+    retrySource: 'retry_after_body', retryAfterSeconds: 30.25, retryUntilMs: runTime + 30250,
+    persisted: true,
+  });
+  assert.deepEqual(messages.one.labelIds, [pending]);
+  fixture.advanceTime(30249);
+  fixture.run();
+  assert.equal(fixture.logs.at(-1).retryInMs, 1);
+  assert.equal(fixture.logs.at(-1).postAttempts, 0);
+  fixture.advanceTime(1);
+  fixture.run();
+  assert.deepEqual(messages.one.labelIds, [sent]);
+});
+
+test('honor an existing 429 deadline across a URL change and a manual resume', () => {
+  const fixture = harness({ one: mail('転送対象') }, {
+    properties: { DISCORD_RETRY_UNTIL_MS: String(runTime + 1000) },
+  });
+  fixture.properties.DISCORD_WEBHOOK_URL = mockWebhook.replace('TEST_PLACEHOLDER', 'TEST_OTHER');
+  fixture.resume();
+  assert.equal(fixture.logs.at(-1).status, 'not_blocked');
+  fixture.run();
+  assert.equal(fixture.logs.at(-1).waitReason, 'unrecorded');
+  assert.equal(fixture.logs.at(-1).retryUntilMs, runTime + 1000);
+  assert.equal(fixture.calls.some(call => call.action === 'post'), false);
+});
+
+test('mark the final allowed post as sent and defer other messages until the bucket resets', () => {
+  const messages = { one: mail('転送対象1'), two: mail('転送対象2') };
+  const fixture = harness(messages, { responses: [
+    { status: 200, headers: { 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset-After': '1.25' } },
+    { status: 200, headers: { 'X-RateLimit-Remaining': '1' } },
+  ] });
+  fixture.run();
+  assert.deepEqual(messages.one.labelIds, [sent]);
+  assert.deepEqual(messages.two.labelIds, [pending]);
+  assert.equal(fixture.logs[0].status, 'discord_bucket_exhausted');
+  assert.equal(fixture.logs[0].sent, 1);
+  assert.equal(fixture.logs[0].deferred, true);
+  assert.deepEqual(fixture.logs[0].rateLimit, {
+    reason: 'bucket_exhausted', remaining: 0, retrySource: 'reset_after_header',
+    retryAfterSeconds: 1.25, retryUntilMs: runTime + 1250, persisted: true,
+  });
+  fixture.run();
+  assert.equal(fixture.logs.at(-1).waitReason, 'bucket_exhausted');
+  assert.equal(fixture.calls.filter(call => call.action === 'post').length, 1);
+  fixture.advanceTime(1250);
+  fixture.run();
+  assert.deepEqual(messages.two.labelIds, [sent]);
+});
+
+test('retain delivery acknowledgement even if the bucket deadline cannot be saved', () => {
+  const messages = { one: mail('転送対象1'), two: mail('転送対象2') };
+  const fixture = harness(messages, { failWaitSave: true, responses: [
+    { status: 200, headers: { 'X-RateLimit-Remaining': '0' } },
+  ] });
+  assert.throws(fixture.run, /RATE_LIMIT_STATE_FAILED/);
+  assert.deepEqual(messages.one.labelIds, [sent]);
+  assert.deepEqual(messages.two.labelIds, [pending]);
+  assert.equal(fixture.logs[0].confirmedPosts, 1);
+  assert.equal(fixture.logs[0].sent, 1);
+  assert.equal(fixture.logs[0].rateLimit.persisted, false);
+  assert.equal(fixture.logs[0].rateLimit.retrySource, 'fallback');
+  assert.equal(fixture.calls.filter(call => call.action === 'post').length, 1);
+  assert.doesNotMatch(JSON.stringify(fixture.logs), /RAW_PROPERTY_FAILURE/);
+});
+
+test('distinguish a confirmed Discord post from a failed Gmail label update', () => {
+  const messages = { one: mail('転送対象') };
+  const fixture = harness(messages, { failLabelUpdate: true });
+  assert.throws(fixture.run, /FORWARDING_INCOMPLETE/);
+  assert.equal(fixture.logs[0].postAttempts, 1);
+  assert.equal(fixture.logs[0].confirmedPosts, 1);
+  assert.equal(fixture.logs[0].sent, 0);
+  assert.equal(fixture.logs[0].failures[0].stage, 'gmail_label_update');
+  assert.deepEqual(messages.one.labelIds, [pending]);
+  assert.doesNotMatch(JSON.stringify(fixture.logs), /RAW_LABEL_FAILURE|転送対象/);
+});
+
+test('block permanent webhook rejections across runs and resume after explicit repair', () => {
+  for (const status of [401, 403, 404]) {
+    const messages = { one: mail('転送対象') };
+    const fixture = harness(messages, { statuses: [status, 200] });
+    assert.throws(fixture.run, /FORWARDING_INCOMPLETE/);
+    assert.deepEqual(messages.one.labelIds, [pending]);
+    assert.equal(fixture.logs[0].failures[0].code, 'WEBHOOK_BLOCKED');
+    fixture.advanceTime(15 * 60 * 1000);
+    fixture.properties.DISCORD_WEBHOOK_URL = mockWebhook.replace('/api/', '/api/v10/');
+    fixture.run();
+    assert.equal(fixture.logs.at(-1).status, 'webhook_blocked');
+    assert.equal(fixture.logs.at(-1).httpStatus, status);
+    assert.equal(fixture.logs.at(-1).postAttempts, 0);
+    fixture.inspect();
+    assert.equal(fixture.logs.at(-1).prepared, 1);
+    fixture.resume();
+    assert.equal(fixture.logs.at(-1).status, 'unblocked');
+    assert.equal(fixture.calls.filter(call => call.action === 'post').length, 1);
+    fixture.run();
+    assert.deepEqual(messages.one.labelIds, [sent]);
+    assert.doesNotMatch(JSON.stringify(fixture.logs), /DISCORD_WEBHOOK_BLOCK_|TEST_PLACEHOLDER/);
+  }
+});
+
+test('keep the rejection block tied to the webhook that returned the error', () => {
+  const messages = { one: mail('転送対象') };
+  const fixture = harness(messages, { statuses: [404, 200] });
+  assert.throws(fixture.run, /FORWARDING_INCOMPLETE/);
+  fixture.properties.DISCORD_WEBHOOK_URL = mockWebhook.replace('TEST_PLACEHOLDER', 'TEST_OTHER');
+  fixture.run();
+  assert.deepEqual(messages.one.labelIds, [sent]);
+  fixture.properties.DISCORD_WEBHOOK_URL = mockWebhook;
+  fixture.run();
+  assert.equal(fixture.logs.at(-1).status, 'webhook_blocked');
+});
+
+test('report a block storage failure without proceeding to the next email', () => {
+  const fixture = harness({ one: mail('転送対象1'), two: mail('転送対象2') }, {
+    statuses: [404], failBlockSave: true,
+  });
+  assert.throws(fixture.run, /FORWARDING_INCOMPLETE/);
+  assert.equal(fixture.logs[0].failures[0].code, 'WEBHOOK_BLOCK_STATE_FAILED');
+  assert.equal(fixture.logs[0].postAttempts, 1);
+  assert.doesNotMatch(JSON.stringify(fixture.logs), /RAW_PROPERTY_FAILURE/);
 });
 
 test('skip if the lock is held and reject invalid configuration before reading Gmail', () => {
@@ -233,6 +394,7 @@ test('inspect eligible pending messages without posting or updating labels', () 
   inspect();
   assert.deepEqual(logs, [{
     event: 'format_inspection', prepared: 1, skipped: 1, failed: 0, deferred: false, failures: [],
+    elapsedMs: 0,
   }]);
   assert.deepEqual(messages.one.labelIds, [pending]);
   assert.deepEqual(calls.filter(call => ['post', 'modify'].includes(call.action)), []);

@@ -42,7 +42,7 @@ TZ=Asia/Tokyo date '+%Y-%m-%dT%H:%M:%S+09:00'
 
 ## 試験用 GAS に clasp で修正版を反映
 
-OAuth 認可、試験プロジェクトの指定、反映は本人が行う。Google 公式パッケージ `@google/clasp` の版を指定して起動する。下記の手順は本文デコード修正のように `Message.gs` だけを更新する場合に使う。同じ試験版で複数のソースを更新する場合は、更新するすべてのファイルを照合する。 [Google の clasp 手順](https://developers.google.com/apps-script/guides/clasp) · [公式 CLI のコマンド](https://github.com/google/clasp)
+OAuth 認可、試験プロジェクトの指定、反映は本人が行う。Google 公式パッケージ `@google/clasp` の版を指定して起動する。下記の手順のコピー例は `Message.gs` を更新する場合を示す。`Code.gs` を更新する場合は、同じ手順でリポジトリの `src/Code.gs` を取得した `Code.js` にコピーする。同じ試験版で複数のソースを更新する場合は、更新するすべてのファイルを照合する。 [Google の clasp 手順](https://developers.google.com/apps-script/guides/clasp) · [公式 CLI のコマンド](https://github.com/google/clasp)
 
 1. Mac のターミナルで Google 公式 CLI が `3.4.1` と表示されることを確認する。
 
@@ -127,10 +127,21 @@ HTTP 429 が出た場合は、元の実行ログから `failures` 内の `code`�
 
 ## T3 送信失敗後の復旧と再送
 
-1. 試験トリガーが外れていることを確認する。A から件名「試験識別子 T3-RETRY」の架空メールを1通送り、「送信待ち」を確認する。
-2. 試験 GAS の `DISCORD_WEBHOOK_URL` を、`https://discord.com/api/webhooks/` の後ろに `0/TEST_INVALID` を連結した架空の宛先に変更する。手動実行を1回行い、処理段階 `discord`、コード `POST_NOT_CONFIRMED` と HTTP 400・401・403・404 のいずれかを確認する。Discord の投稿は0件で、Gmail は「送信待ち」のまま。応答未取得や結果不明の場合は再実行前に試験チャンネルを確認する。
-3. Discord の試験用 Webhook 画面から正しい URL を再コピーし、試験 GAS のプロパティへ直接戻す。手動実行し、T3-RETRY の投稿が1件増え「送信済み」に変わることを確認する。続けて通常の手動実行では増加0件を確認する。
-4. スレッド表示を OFF にして T3-RETRY の1通から「送信済み」を外し、「送信待ち」を付ける。手動実行して同じ件名が1件だけ増え、「送信済み」に戻れば合格。試験終了まで時間主導型トリガーを外した状態を保つ。
+### 修正版の反映
+
+試験 GAS の時間主導型トリガーを外し、実行中の処理がないことを確認する。本文デコード修正版以降を試験 GAS に反映済みで `Message.gs` と `appsscript.json` が対象版と一致する場合は、今回の変更を含む `Code.gs` を更新する。下記は Mac のターミナルでローカルの修正版をコピーするコマンド。試験 GAS エディタの `Code.gs` を置き換えて保存し、関数一覧に `resumeDiscordWebhook` が表示されることを確認する。実行ログを試験結果に使う際は、反映した短縮コミット ID を控える。 [clasp で反映する場合](#試験用-gas-に-clasp-で修正版を反映)
+
+```sh
+pbcopy < /Users/ykawamata/Development/gmail-notifier/src/Code.gs
+```
+
+### 復旧と再送の確認
+
+1. 試験トリガーが外れていることを確認する。初回は A から件名「試験識別子 T3-RETRY」の架空メールを1通送り、「送信待ち」を確認する。失敗が記録済みの場合は、すでに届いている1通とそのログを使い、手順3から再開する。
+2. 初回の失敗試験では、試験 GAS の `DISCORD_WEBHOOK_URL` を、`https://discord.com/api/webhooks/` の後ろに `0/TEST_INVALID` を連結した架空の宛先に変更する。`forwardPendingMail` を1回実行し、`WEBHOOK_BLOCKED` と HTTP 401・403・404、または `POST_NOT_CONFIRMED` と HTTP 400 を確認する。Discord の投稿は0件で、Gmail は「送信待ち」のまま。429 だった場合は受信した429を記録し、架空の宛先への試行を繰り返さず手順3へ進む。予定した4xx応答の観測は別に記録する。応答未取得や結果不明の場合は再実行前に試験チャンネルを確認する。
+3. Discord の試験用 Webhook 画面から正しい URL を再コピーし、試験 GAS のプロパティへ直接戻す。Discord の該当投稿が0件、Gmail の対象メールが1通で「送信待ち」、ほかに転送条件を満たす送信待ちがないことを確認する。保存された待機期限を過ぎてから `forwardPendingMail` を1回実行する。`sent: 1`、`failed: 0`、Discord が1件、Gmail が「送信済み」に変われば復旧成功。`webhook_blocked` が出た場合は記録された HTTP 状態を見て設定を確認し、同じ URL の権限等を修正したときは `resumeDiscordWebhook` を実行して `unblocked` を確認する。新たな429の場合は `failures[].rateLimit` を控えて止める。
+4. 待機中の場合は期限を過ぎてから、ラベルを変更せず `forwardPendingMail` を再度実行する。`sent: 0`、`failed: 0`、`postAttempts: 0` で Discord が1件のままなら、通常実行の重複防止を確認できる。
+5. スレッド表示を OFF にして T3-RETRY の1通から「送信済み」を外し、「送信待ち」を付ける。`forwardPendingMail` を1回実行する。`sent: 1`、`failed: 0`、Discord で同じ件名が計2件になり、Gmail が「送信済み」に戻れば個別再送を確認できる。試験終了まで時間主導型トリガーを外した状態を保つ。 [ログ項目の定義](../configuration.md#問題発生時の実行ログ)
 
 ## T4 閲覧権限と秘密情報
 

@@ -1,6 +1,9 @@
 const FORWARDING_LIMIT_MS_ = 4 * 60 * 1000;
 const LISTING_LIMIT_MS_ = 30 * 1000;
 const RETRY_UNTIL_PROPERTY_ = 'DISCORD_RETRY_UNTIL_MS';
+const RETRY_REASON_PROPERTY_ = 'DISCORD_RETRY_REASON';
+const RETRY_FALLBACK_SECONDS_ = 15 * 60;
+const WEBHOOK_BLOCK_STATUSES_ = [401, 403, 404];
 const EXCLUDED_LABELS_ = ['DRAFT', 'SENT', 'SPAM', 'TRASH'];
 
 class ForwardingFailure_ extends Error {
@@ -24,11 +27,40 @@ function inspectPendingMail() {
   runPendingMail_(true);
 }
 
-function runPendingMail_(inspectOnly) {
-  const event = inspectOnly ? 'format_inspection' : 'forwarding';
+/** 権限を修正した後、現在の Webhook の停止状態を手動で解除する。 */
+function resumeDiscordWebhook() {
+  const event = 'discord_webhook_resume';
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(0)) {
     console.info(JSON.stringify({ event, status: 'busy' }));
+    return;
+  }
+  try {
+    const properties = PropertiesService.getScriptProperties();
+    const values = properties.getProperties();
+    const key = discordBlockKey_(readConfig_(values).webhook);
+    const httpStatus = Number(values[key]);
+    if (!WEBHOOK_BLOCK_STATUSES_.includes(httpStatus)) {
+      console.info(JSON.stringify({ event, status: 'not_blocked' }));
+      return;
+    }
+    properties.deleteProperty(key);
+    console.info(JSON.stringify({ event, status: 'unblocked', httpStatus }));
+  } catch (error) {
+    const code = error instanceof ForwardingFailure_ ? error.code : 'WEBHOOK_RESUME_FAILED';
+    console.error(JSON.stringify({ event, code }));
+    throw new Error(code);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function runPendingMail_(inspectOnly) {
+  const event = inspectOnly ? 'format_inspection' : 'forwarding';
+  const started = Date.now();
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(0)) {
+    console.info(JSON.stringify({ event, status: 'busy', elapsedMs: Date.now() - started }));
     return;
   }
 
@@ -40,14 +72,17 @@ function runPendingMail_(inspectOnly) {
       ? error
       : new ForwardingFailure_('setup', 'SETUP_FAILED');
     console.error(JSON.stringify({
-      event, stage: failure.stage, code: failure.code,
+      event, stage: failure.stage, code: failure.code, elapsedMs: Date.now() - started,
     }));
     throw new Error(failure.code);
   } finally {
     lock.releaseLock();
   }
 
-  console.info(JSON.stringify({ event, ...result }));
+  console.info(JSON.stringify({ event, ...result, elapsedMs: Date.now() - started }));
+  if (result.rateLimit?.persisted === false) {
+    throw new Error('RATE_LIMIT_STATE_FAILED');
+  }
   if (result.failed) {
     throw new Error(inspectOnly ? 'FORMAT_INSPECTION_INCOMPLETE' : 'FORWARDING_INCOMPLETE');
   }
@@ -63,9 +98,24 @@ function forwardLocked_(inspectOnly) {
   if (started < config.startAt) {
     return { status: 'before_start', [successCount]: 0 };
   }
-  const retryUntilMs = Number(values[RETRY_UNTIL_PROPERTY_]);
-  if (!inspectOnly && retryUntilMs > started) {
-    return { status: 'rate_limit_wait', [successCount]: 0, retryUntilMs };
+  const discord = inspectOnly ? null : {
+    properties, blockKey: discordBlockKey_(config.webhook), postAttempts: 0, confirmedPosts: 0,
+    rateLimit: null,
+  };
+  if (discord) {
+    const httpStatus = Number(values[discord.blockKey]);
+    if (WEBHOOK_BLOCK_STATUSES_.includes(httpStatus)) {
+      return { status: 'webhook_blocked', sent: 0, postAttempts: 0, confirmedPosts: 0, httpStatus };
+    }
+    const retryUntilMs = Number(values[RETRY_UNTIL_PROPERTY_]);
+    if (retryUntilMs > started && Number.isSafeInteger(retryUntilMs)) {
+      const reason = values[RETRY_REASON_PROPERTY_];
+      const waitReason = ['http_429', 'bucket_exhausted'].includes(reason) ? reason : 'unrecorded';
+      return {
+        status: 'rate_limit_wait', sent: 0, postAttempts: 0, confirmedPosts: 0, waitReason,
+        retryUntilMs, retryInMs: retryUntilMs - started,
+      };
+    }
   }
 
   const labels = resolveLabels_(config);
@@ -75,10 +125,11 @@ function forwardLocked_(inspectOnly) {
   for (const id of snapshot.ids) {
     if (Date.now() >= deadline) {
       result.deferred = true;
+      result.deferReason = 'execution_deadline';
       break;
     }
     try {
-      if (forwardMessage_(id, config, labels, properties, inspectOnly)) {
+      if (forwardMessage_(id, config, labels, discord)) {
         result[successCount]++;
       } else {
         result.skipped++;
@@ -95,9 +146,20 @@ function forwardLocked_(inspectOnly) {
       failures.set(key, failure);
       if (stop) {
         result.deferred = true;
+        result.deferReason = code;
         break;
       }
     }
+    if (discord?.rateLimit) {
+      result.rateLimit = discord.rateLimit;
+      result.status = 'discord_bucket_exhausted';
+      result.deferred = result.deferred || result.sent + result.skipped + result.failed < snapshot.ids.size;
+      break;
+    }
+  }
+  if (discord) {
+    result.postAttempts = discord.postAttempts;
+    result.confirmedPosts = discord.confirmedPosts;
   }
   return { ...result, failures: Array.from(failures.values()) };
 }
@@ -179,7 +241,7 @@ function eligibleSender_(message, config, labels) {
   return config.senders.has(from) ? from : null;
 }
 
-function forwardMessage_(id, config, labels, properties, inspectOnly) {
+function forwardMessage_(id, config, labels, discord) {
   let stage = 'gmail_metadata';
   try {
     const metadata = Gmail.Users.Messages.get('me', id, {
@@ -203,11 +265,11 @@ function forwardMessage_(id, config, labels, properties, inspectOnly) {
       throw new ForwardingFailure_(stage, 'FORMATTER_NOT_LOADED');
     }
     const content = formatDiscordContent_(message, sender, id);
-    if (inspectOnly) {
+    if (!discord) {
       return true;
     }
     stage = 'discord';
-    postDiscord_(config.webhook, content, properties);
+    postDiscord_(config.webhook, content, discord);
 
     stage = 'gmail_label_update';
     Gmail.Users.Messages.modify({ addLabelIds: [labels.sent], removeLabelIds: [labels.pending] }, 'me', id);
@@ -220,7 +282,15 @@ function forwardMessage_(id, config, labels, properties, inspectOnly) {
   }
 }
 
-function postDiscord_(webhook, content, properties) {
+function discordBlockKey_(webhook) {
+  const endpoint = webhook.replace(/\/api\/v[0-9]+\//, '/api/');
+  const digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, endpoint);
+  const key = Array.from(digest, byte => (byte & 0xff).toString(16).padStart(2, '0')).join('');
+  return `DISCORD_WEBHOOK_BLOCK_${key}`;
+}
+
+function postDiscord_(webhook, content, discord) {
+  discord.postAttempts++;
   const response = UrlFetchApp.fetch(`${webhook}?wait=true`, {
     method: 'post',
     contentType: 'application/json',
@@ -230,25 +300,18 @@ function postDiscord_(webhook, content, properties) {
   });
   const status = response.getResponseCode();
   if (status === 429) {
-    let rateLimit = null;
+    const rateLimit = discordRateLimit_(response, status);
+    saveDiscordWait_(discord, rateLimit);
+    const code = rateLimit.persisted ? 'RATE_LIMITED' : 'RATE_LIMIT_STATE_FAILED';
+    throw new ForwardingFailure_('discord', code, status, true, rateLimit);
+  }
+  if (WEBHOOK_BLOCK_STATUSES_.includes(status)) {
     try {
-      const headers = response.getHeaders();
-      const names = Object.keys(headers);
-      const scopeName = names.find(header => header.toLowerCase() === 'x-ratelimit-scope');
-      const rawScope = scopeName ? headers[scopeName] : null;
-      const scope = ['user', 'global', 'shared'].includes(rawScope) ? rawScope : 'unknown';
-      const retryName = names.find(header => header.toLowerCase() === 'retry-after');
-      const seconds = Number(retryName ? headers[retryName] : NaN);
-      const now = Date.now();
-      const deadline = Math.ceil(now + seconds * 1000);
-      const retryAfterSeconds = seconds > 0 && Number.isSafeInteger(deadline) ? seconds : null;
-      const retryUntilMs = retryAfterSeconds === null ? now + 15 * 60 * 1000 : deadline;
-      rateLimit = { scope, retryAfterSeconds, retryUntilMs };
-      properties.setProperty(RETRY_UNTIL_PROPERTY_, String(retryUntilMs));
+      discord.properties.setProperty(discord.blockKey, String(status));
     } catch (_) {
-      throw new ForwardingFailure_('discord', 'RATE_LIMIT_STATE_FAILED', status, true, rateLimit);
+      throw new ForwardingFailure_('discord', 'WEBHOOK_BLOCK_STATE_FAILED', status, true);
     }
-    throw new ForwardingFailure_('discord', 'RATE_LIMITED', status, true, rateLimit);
+    throw new ForwardingFailure_('discord', 'WEBHOOK_BLOCKED', status, true);
   }
   if (status !== 200) {
     throw new ForwardingFailure_('discord', 'POST_NOT_CONFIRMED', status, status !== 400);
@@ -261,5 +324,86 @@ function postDiscord_(webhook, content, properties) {
   }
   if (typeof receipt?.id !== 'string' || !/^\d+$/.test(receipt.id)) {
     throw new ForwardingFailure_('discord', 'INVALID_POST_RECEIPT', status, true);
+  }
+  discord.confirmedPosts++;
+  const rateLimit = discordRateLimit_(response, status);
+  if (rateLimit) {
+    saveDiscordWait_(discord, rateLimit);
+  }
+}
+
+function discordRateLimit_(response, status) {
+  let headers = {};
+  try {
+    headers = Object.fromEntries(Object.entries(response.getHeaders()).map(([name, value]) =>
+      [name.toLowerCase(), value]));
+  } catch (_) {
+    // ヘッダーを取得できない429でも、保守的な待機へ進む。
+  }
+  const remaining = discordNumber_(headers['x-ratelimit-remaining']);
+  if (status === 200 && remaining !== 0) {
+    return null;
+  }
+
+  const now = Date.now();
+  let rateLimit;
+  let seconds;
+  let retrySource;
+  if (status === 429) {
+    let body;
+    let responseFormat = 'unavailable';
+    try {
+      const text = response.getContentText();
+      responseFormat = text.trim().startsWith('<') ? 'html' : text.trim() ? 'text' : 'empty';
+      body = JSON.parse(text);
+      responseFormat = 'json';
+    } catch (_) {
+      // 応答本文は診断ログへ渡さない。
+    }
+    const rawScope = headers['x-ratelimit-scope'];
+    let scope = ['user', 'global', 'shared'].includes(rawScope) ? rawScope : 'unknown';
+    if (headers['x-ratelimit-global'] === 'true' || body?.global === true) {
+      scope = 'global';
+    }
+    rateLimit = {
+      reason: 'http_429', scope, responseFormat, remaining: Number.isSafeInteger(remaining) ? remaining : null,
+    };
+    seconds = discordNumber_(headers['retry-after']);
+    retrySource = 'retry_after_header';
+    if (!Number.isSafeInteger(Math.ceil(now + seconds * 1000))) {
+      seconds = typeof body?.retry_after === 'number' ? discordNumber_(body.retry_after) : NaN;
+      retrySource = 'retry_after_body';
+    }
+  } else {
+    rateLimit = { reason: 'bucket_exhausted', remaining: 0 };
+    seconds = discordNumber_(headers['x-ratelimit-reset-after']);
+    retrySource = 'reset_after_header';
+  }
+
+  const retryUntilMs = Math.ceil(now + seconds * 1000);
+  if (Number.isSafeInteger(retryUntilMs)) {
+    return { ...rateLimit, retrySource, retryAfterSeconds: seconds, retryUntilMs };
+  }
+  return {
+    ...rateLimit, retrySource: 'fallback', retryAfterSeconds: null,
+    retryUntilMs: now + RETRY_FALLBACK_SECONDS_ * 1000,
+  };
+}
+
+function discordNumber_(value) {
+  const text = typeof value === 'string' ? value.trim() : String(value);
+  return /^\d+(?:\.\d+)?$/.test(text) ? Number(text) : NaN;
+}
+
+function saveDiscordWait_(discord, rateLimit) {
+  discord.rateLimit = rateLimit;
+  try {
+    discord.properties.setProperties({
+      [RETRY_UNTIL_PROPERTY_]: String(rateLimit.retryUntilMs),
+      [RETRY_REASON_PROPERTY_]: rateLimit.reason,
+    });
+    rateLimit.persisted = true;
+  } catch (_) {
+    rateLimit.persisted = false;
   }
 }
