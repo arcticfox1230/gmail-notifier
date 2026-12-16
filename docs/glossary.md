@@ -32,6 +32,7 @@
     "docs/requirements.md",
     "docs/runbooks/start-production.md",
     "docs/runbooks/verify-forwarding.md",
+    "docs/task-009-doc-structure-review.md",
     "docs/validation.md"
   ],
   "allow": []

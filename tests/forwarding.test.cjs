@@ -61,6 +61,7 @@ function harness(messages, options = {}) {
       Messages: {
         list: (_, query) => {
           calls.push({ action: 'list', page: query.pageToken });
+          if (options.listMessages) return options.listMessages(query);
           const ids = Object.keys(messages).filter(id => messages[id].labelIds.includes(pending));
           const index = Number(query.pageToken || 0);
           const size = options.pageSize || ids.length || 1;
@@ -133,6 +134,34 @@ test('snapshot pages before updating labels and retrieve full messages only afte
   assert.deepEqual(messages.two.labelIds, [sent]);
   assert.deepEqual(messages.other.labelIds, [pending]);
   assert.deepEqual(messages.both.labelIds, [pending, sent]);
+});
+
+test('complete an empty pending list without posting or updating labels', () => {
+  for (const response of [{ resultSizeEstimate: 0 }, {}, null, undefined]) {
+    const { run, inspect, calls, logs } = harness({}, { listMessages: () => response });
+    run();
+    inspect();
+    assert.equal(logs[0].sent, 0);
+    assert.equal(logs[0].skipped, 0);
+    assert.equal(logs[0].failed, 0);
+    assert.equal(logs[0].deferred, false);
+    assert.equal(logs[0].postAttempts, 0);
+    assert.equal(logs[0].confirmedPosts, 0);
+    assert.equal(logs[1].prepared, 0);
+    assert.equal(logs[1].failed, 0);
+    assert.deepEqual(calls.map(call => call.action), ['list', 'release', 'list', 'release']);
+  }
+});
+
+test('report a Gmail list exception without logging its raw details', () => {
+  const { run, calls, logs } = harness({}, { listMessages: () => {
+    throw new Error('RAW_GMAIL_LIST_FAILURE');
+  } });
+  assert.throws(run, { message: 'MESSAGE_LIST_FAILED' });
+  assert.equal(logs[0].stage, 'gmail_list');
+  assert.equal(logs[0].code, 'MESSAGE_LIST_FAILED');
+  assert.doesNotMatch(JSON.stringify(logs), /RAW_GMAIL_LIST_FAILURE/);
+  assert.deepEqual(calls.map(call => call.action), ['list', 'release']);
 });
 
 test('format text at the Discord limit, leave a cut marker and keep emoji intact', () => {

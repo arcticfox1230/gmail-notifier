@@ -217,16 +217,18 @@ function resolveLabels_(config) {
 
 function collectPendingIds_(pendingLabel, deadline) {
   // ラベルを更新する前に ID を集め、ページの途中で検索結果を移動させない。
-  const listBy = { labelIds: [pendingLabel], maxResults: 500, fields: 'messages(id),nextPageToken' };
+  const listBy = {
+    labelIds: [pendingLabel], maxResults: 500, fields: 'messages(id),nextPageToken,resultSizeEstimate',
+  };
   const ids = new Set();
   let pageToken;
   try {
     do {
       const page = Gmail.Users.Messages.list('me', pageToken ? { ...listBy, pageToken } : listBy);
-      for (const message of page.messages || []) {
+      for (const message of page?.messages || []) {
         ids.add(message.id);
       }
-      pageToken = page.nextPageToken;
+      pageToken = page?.nextPageToken;
     } while (pageToken && Date.now() < deadline);
   } catch (_) {
     throw new ForwardingFailure_('gmail_list', 'MESSAGE_LIST_FAILED');

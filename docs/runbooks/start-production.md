@@ -1,6 +1,6 @@
 # 本番の Gmail 転送を開始する
 
-対象は個人用 Gmail に届く Newberry Sound のメールと、本人だけが閲覧できる Discord の専用チャンネル。反映版は[本番反映の実施記録](../mvp-plan.md#task-003--検証済みの版を本番に反映)で確認する。初回の実メールの到達と Gmail のラベル更新を本人が確認し、同じ記録へ戻す。 [初回 MVP の要件](../requirements.md)
+メイン用は、個人用 Gmail に届く Newberry Sound のメールと、本人だけが閲覧できる Discord の専用チャンネルを対象とする。反映版は[メイン側の実施記録](../mvp-plan.md#task-003--検証済みの版を本番に反映)で確認する。汎用 Gmail の作業は[汎用 Gmail の初回追加と版更新](#汎用-gmail-の初回追加と版更新)を参照する。 [初回 MVP の要件](../requirements.md)
 
 ## 本番専用の投稿先と Gmail を準備
 
@@ -26,7 +26,29 @@ gnm_prod_dir="$(mktemp -d /private/tmp/gmail-notifier-prod.XXXXXXXX)" && cd "$gn
 npx --yes --package=@google/clasp@3.4.1 -- clasp --user gmail-notifier-prod create-script --type standalone --title gmail-notifier-prod --rootDir src
 ```
 
-新規プロジェクトのリンクと `.clasp.json` が作られたことを確認する。リンクから本番用 `gmail-notifier-prod` を開き、本人のプロジェクトでトリガーが未登録であることを確認する。初期ファイルが `src` に取得された場合は、元の状態として同じ一時ディレクトリに移す。
+新規プロジェクトのリンクと `.clasp.json` が作られたことを確認する。リンクから本番用 `gmail-notifier-prod` を開き、本人のプロジェクトでトリガーが未登録であることを確認する。続く共通手順では `gnm_target` に `gmail-notifier-prod` を指定する。
+
+### 共通のソース展開と反映
+
+`create-script` または `clone-script` を `--rootDir src` で実行した専用の作業ディレクトリで行う。`gnm_target` には今回のプロジェクトと同名の clasp 認証名を指定する。下記はメイン用の例。汎用側は `gmail-notifier-general` を指定する。
+
+```sh
+gnm_target=gmail-notifier-prod
+```
+
+反映前に clasp の認証アカウントを確認する。
+
+```sh
+npx --yes --package=@google/clasp@3.4.1 -- clasp --user "$gnm_target" show-authorized-user
+```
+
+`.clasp.json` のスクリプト ID を、同じアカウントで開いた GAS のプロジェクト設定と照合する。
+
+```sh
+node -p 'require("./.clasp.json").scriptId'
+```
+
+対象が一致したら、取得した `src` を同じ一時ディレクトリに退避する。更新時は直前のソースを確認するために使う。
 
 ```sh
 if [ -d src ]; then
@@ -48,26 +70,26 @@ git -C /Users/ykawamata/Development/gmail-notifier archive --format=tar --output
 tar -xf "gmail-notifier-${gnm_release}.tar"
 ```
 
-反映用の `src/Code.gs` の先頭に本番プロジェクト名と元の短縮コミット ID を付ける。表示用のコメントを付けたあとに元のコミットを特定できるよう、同じ ID でコードを取り出す。既に本番用ディレクトリで3ファイルを準備済みの場合は、ここから再開できる。
+反映用の `src/Code.gs` の先頭に本番プロジェクト名と元の短縮コミット ID を付ける。両プロジェクトで同じコミットを反映し、先頭のコメントでどちらの GAS かを識別する。
 
 ```sh
 {
-  printf '// gmail-notifier-prod | commit %s\n' "$gnm_release" &&
+  printf '// %s | commit %s\n' "$gnm_target" "$gnm_release" &&
     git -C /Users/ykawamata/Development/gmail-notifier show "${gnm_release}:src/Code.gs"
 } > src/Code.gs.tmp && mv src/Code.gs.tmp src/Code.gs
 ```
 
 ```sh
-npx --yes --package=@google/clasp@3.4.1 -- clasp --user gmail-notifier-prod show-file-status
+npx --yes --package=@google/clasp@3.4.1 -- clasp --user "$gnm_target" show-file-status
 ```
 
-対象が `src/Code.gs`、`src/Message.gs`、`src/appsscript.json` の3つであることを確認する。`push` は指定した GAS プロジェクトのファイル一式を更新する。マニフェストの上書きを求められた場合は、本番用の新規プロジェクトと対象3ファイルを確認したうえで承認する。 [clasp 3.4.1 の push](https://github.com/google/clasp/tree/v3.4.1#push)
+対象が `src/Code.gs`、`src/Message.gs`、`src/appsscript.json` の3つであることを確認する。`push` は指定した GAS プロジェクトのファイル一式を更新する。マニフェストの上書きを求められた場合は、今回の反映先と対象3ファイルを照合してから承認する。 [clasp 3.4.1 の push](https://github.com/google/clasp/tree/v3.4.1#push)
 
 ```sh
-npx --yes --package=@google/clasp@3.4.1 -- clasp --user gmail-notifier-prod push
+npx --yes --package=@google/clasp@3.4.1 -- clasp --user "$gnm_target" push
 ```
 
-成功判定は3ファイルのアップロード完了と、本番 GAS エディタで `Code.gs` の先頭に `// gmail-notifier-prod | commit` に続いて指定した短縮コミット ID が表示されること。プロジェクト名も照合し、関数一覧に `forwardPendingMail` と `resumeDiscordWebhook`、サービス欄に `Gmail` が表示されることを確認する。反映した短縮コミット ID を控える。
+成功判定は3ファイルのアップロード完了と、対象 GAS の `Code.gs` の先頭に `// プロジェクト名 | commit 短縮コミットID` が表示されること。プロジェクト名と版を照合し、関数一覧に `forwardPendingMail` と `resumeDiscordWebhook`、サービス欄に `Gmail` が表示されることを確認する。反映した短縮コミット ID を控える。
 
 ## 運用開始と初回到達の確認
 
@@ -90,6 +112,44 @@ npx --yes --package=@google/clasp@3.4.1 -- clasp --user gmail-notifier-prod push
 
 3. 本番トリガーが未登録の状態で `inspectPendingMail` を1回実行し、初回認可が求められたら受信用の Google アカウントで認可する。この関数は候補を整形し、Discord 投稿や Gmail のラベル更新を行わない。`failed: 0` を確認する。`prepared: 0` であれば対象メールの到着を待つ。失敗時は設定を確認してから進む。 [Gmail 拡張サービスの有効化](https://developers.google.com/apps-script/guides/services/advanced)
 4. 「トリガー」から `forwardPendingMail`、時間主導型、分ベースのタイマー、15分間隔で1件だけ追加する。初回の対象メールを定期実行が処理したら、本人が Discord で意図したチャンネルへの1件の到達と、Gmail の「送信済み」への切り替わりを確認する。メンションを設定した場合は投稿の先頭で自分にメンションされていることも確認する。GAS の「実行数」で時刻と `sent`、`failed` を照合する。対象がまだ届いていない場合は初回到達を確認待ちとする。 [GAS のトリガー管理](https://developers.google.com/apps-script/guides/triggers/installable)
+
+## 汎用 Gmail の初回追加と版更新
+
+### 汎用側の初回追加
+
+1. 本人が汎用 Gmail に `GN-汎用-送信待ち` と `GN-汎用-送信済み` などのラベルを用意し、選んだ From に「送信待ち」を付けるフィルタを作る。Event Notifier の対象と照合し、既存の一致メールへの一括適用のチェックを外す。Discord に汎用側の専用 Webhook を用意し、投稿先の閲覧権限を確認する。
+2. 汎用 Gmail と同じ Google アカウントで [Apps Script のユーザー設定](https://script.google.com/home/usersettings) を開き、Apps Script API を有効にしてから clasp にログインする。
+
+   ```sh
+   npx --yes --package=@google/clasp@3.4.1 -- clasp --user gmail-notifier-general login
+   ```
+
+3. 認可画面で選んだアカウントを照合し、Mac のターミナルで汎用側の作業ディレクトリを作る。
+
+   ```sh
+   gnm_general_dir="$(mktemp -d /private/tmp/gmail-notifier-general.XXXXXXXX)" && cd "$gnm_general_dir"
+   ```
+
+4. 同じディレクトリで汎用 GAS を作り、表示されたリンクのプロジェクト名と所有アカウントを確認する。
+
+   ```sh
+   npx --yes --package=@google/clasp@3.4.1 -- clasp --user gmail-notifier-general create-script --type standalone --title gmail-notifier-general --rootDir src
+   ```
+
+5. [共通のソース展開と反映](#共通のソース展開と反映)に進む。`gnm_target` に `gmail-notifier-general`、`gnm_release` にメイン側とそろえる検証済みの短縮コミット ID を指定する。
+6. [運用開始と初回到達の確認](#運用開始と初回到達の確認)に沿って、汎用側の From、Webhook、ラベル、フィルタ準備後の `START_AT` と、必要に応じてメンション先を設定する。送信元が複数なら `ALLOWED_SENDERS` にカンマ区切りで指定し、フィルタの条件も対応させる。汎用アカウントで `inspectPendingMail` を実行してから、同じアカウントで15分トリガーを1本登録する。初回到達は[汎用追加時の確認項目](../mvp-plan.md#汎用追加時の確認項目)に従う。
+
+### 両プロジェクトの版更新
+
+1. 配布する検証済みの短縮コミット ID を1つ決め、各プロジェクトの更新前の ID を控える。片方ずつ更新し、対象側のトリガーを外して実行中の処理が終わったことを確認する。
+2. 対象側ごとに新しい一時ディレクトリを作る。そのディレクトリで `gnm_target` に対象側の認証名を指定し、対象 GAS のプロジェクト設定で確認した ID で取得する。
+
+   ```sh
+   npx --yes --package=@google/clasp@3.4.1 -- clasp --user "$gnm_target" clone-script '対象GASのスクリプトID' --rootDir src
+   ```
+
+3. [共通のソース展開と反映](#共通のソース展開と反映)を同じ `gnm_release` で行い、GAS エディタの先頭行と `inspectPendingMail` の結果を確認する。各側の現在の設定とラベルを使ってトリガーを再開する。2つの識別コメントで同じ短縮コミット ID を照合する。
+4. 異常があれば対象側を止め、[停止と復旧](#停止と復旧)に従う。切戻しのときは、その側の直前の確認済みコミットを指定する。反映先、短縮コミット ID、日本時間の反映日時、確認結果を[実施記録](../mvp-plan.md#task-004--汎用-gmail-を独立-gas-で追加)へ戻す。
 
 ## 停止と復旧
 
