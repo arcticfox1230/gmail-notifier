@@ -161,6 +161,69 @@ pbcopy < /Users/ykawamata/Development/gmail-notifier/src/Code.gs
 
 本人へのメンションを追加した版を試験 GAS に反映した後、試験用トリガーを外し、`DISCORD_MENTION_USER_ID` に本人のユーザー ID を直接登録する。A から件名「試験識別子 MENTION」、本文 `架空の本文 @everyone @here` の新規メールを1通送る。転送対象がその1通であることを確認してから `forwardPendingMail` を手動実行する。成功判定は、試験 Discord に1件届き、先頭に本人のメンションが表示され、本文の `@everyone` と `@here` が通知を発生させず、Gmail の「送信済み」が付くこと。結果は投稿件数と表示・通知の有無を共有する。 [ユーザー ID の設定](../configuration.md#script-properties)
 
+## T7 引用除外と TASK-008 空一覧の確認
+
+試験用の `gmail-notifier-test`、受信用 Gmail、試験 Discord チャンネルを使い、本人が反映と試験メールの送信を行う。試験 GAS の15分トリガーを外し、実行中の処理が終わってから作業する。GAS の設定画面で試験用のスクリプト ID を確認する。
+
+Mac のターミナルで試験用の作業ディレクトリを作成し、試験 GAS を取得する。以下の `試験GASのスクリプトID` と `案内された検証版の短縮ID` は作業時の値に置き換える。
+
+```sh
+cd "$(mktemp -d /private/tmp/gmail-notifier-t7.XXXXXXXX)"
+```
+
+```sh
+npx --yes --package=@google/clasp@3.4.1 -- clasp --user gmail-notifier-test clone-script '試験GASのスクリプトID' --rootDir src
+```
+
+```sh
+node -p 'require("./.clasp.json").scriptId'
+```
+
+表示した ID が試験 GAS の ID と一致したら、同じターミナルで次を実行する。
+
+```sh
+gnm_release='案内された検証版の短縮ID'
+```
+
+```sh
+mv src initial-src
+```
+
+```sh
+git -C /Users/ykawamata/Development/gmail-notifier archive --format=tar --output="$PWD/gmail-notifier-${gnm_release}.tar" "$gnm_release" src
+```
+
+```sh
+tar -xf "gmail-notifier-${gnm_release}.tar"
+```
+
+```sh
+{
+  printf '// gmail-notifier-test | commit %s\n' "$gnm_release" &&
+    git -C /Users/ykawamata/Development/gmail-notifier show "${gnm_release}:src/Code.gs"
+} > src/Code.gs.tmp && mv src/Code.gs.tmp src/Code.gs
+```
+
+```sh
+npx --yes --package=@google/clasp@3.4.1 -- clasp --user gmail-notifier-test show-file-status
+```
+
+対象が `Code.gs`、`Message.gs`、`appsscript.json` の3ファイルと確認できたら反映する。
+
+```sh
+npx --yes --package=@google/clasp@3.4.1 -- clasp --user gmail-notifier-test push
+```
+
+`Pushed 3 files` と試験用 `Code.gs` の先頭行の短縮コミット ID を照合する。試験側の `PENDING_LABEL`、`SENT_LABEL`、`ALLOWED_SENDERS`、`START_AT` と試験用 Webhook を確認してから、次の順に実行する。 [Script Properties](../configuration.md#script-properties)
+
+1. **TASK-008**。試験用「送信待ち」が0件のときに `forwardPendingMail` を1回実行する。`sent: 0`、`skipped: 0`、`failed: 0`、`postAttempts: 0` で正常終了し、投稿とラベル更新が0件なら合格とする。
+2. **T7 の返信**。試験受信用 Gmail から許可リストに登録した別の送信元へ、本文が `返信元だけの確認文` の架空メールを送る。送信元の Gmail で返信を開き、`今回の返信だけを表示` と追記して試験受信用 Gmail に返信する。元の引用は Gmail が作った状態で送る。
+3. **T7 の転送**。同じ送信元の Gmail で、本文が `転送元の確認文` の別の短い架空メールを開き、「転送」で試験受信用 Gmail へ送る。本文の先頭には何も入力せず、署名が自動で付いた場合はこの試験では取り除く。
+4. 受信した2通の対象 From と受信日時を確認し、試験用「送信待ち」を付ける。`inspectPendingMail` が `prepared: 2`、`failed: 0` なら、`forwardPendingMail` を実行する。試験チャンネルに各1件、GAS のログが `sent: 2`、`confirmedPosts: 2`、`failed: 0`、Gmail の2通が「送信済み」なら転送結果は合格。返信では追記だけが表示され、転送では元のヘッダーと本文が表示されることを確認する。ログの共有は短縮コミット ID、件数、合否、定型コードに絞る。
+
+投稿結果に不一致があれば、Discord の投稿と Gmail のラベルを照合してから再実行を判断する。 [問題発生時の実行ログ](../configuration.md#問題発生時の実行ログ)
+
+
 ## 結果の共有と中断
 
 共有するのは試験識別子、対象コミット、実行時刻（日本時間）、T1〜T4 各項目の投稿件数・ラベルの確認結果・判定。失敗時は GAS の定型コードと、表示された場合は HTTP 状態を添える。Webhook URL、元メール、投稿本文、プロパティ一覧、実行ログ全体は共有しない。

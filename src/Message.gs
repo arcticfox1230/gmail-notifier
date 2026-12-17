@@ -87,9 +87,14 @@ function hasForwardedHeaders_(lines) {
 }
 
 function isReplyAttribution_(text) {
-  const english = /^On\s+(?:\w{3},?\s+)?((?:[A-Za-z]{3,9}\s+\d{1,2})|(?:\d{1,2}\s+[A-Za-z]{3,9})),?\s+\d{4}\b.+\bwrote:$/i;
-  const japanese = /^\d{4}年\d{1,2}月\d{1,2}日\s*(?:[（(][^）)]{1,3}[）)])?\s+\d{1,2}:\d{2}\s+.+[:：]$/;
-  return ENGLISH_REPLY_DATE_.test(text.match(english)?.[1] || '') || japanese.test(text);
+  const sender = text.match(/<\s*([^<>\s]+)\s*>\s*(wrote:|[:：])$/i);
+  if (!sender || !normalizeAddress_(sender[1])) return false;
+  const prefix = text.slice(0, sender.index).trimEnd();
+  if (sender[2].toLowerCase() === 'wrote:') {
+    const date = prefix.match(/^On\s+(?:\w{3},?\s+)?((?:[A-Za-z]{3,9}\s+\d{1,2})|(?:\d{1,2}\s+[A-Za-z]{3,9})),?\s+\d{4}\b/i);
+    return ENGLISH_REPLY_DATE_.test(date?.[1] || '');
+  }
+  return /^\d{4}年\d{1,2}月\d{1,2}日\s*(?:[（(][^）)]{1,3}[）)])?\s+\d{1,2}:\d{2}(?:\s+.+)?$/.test(prefix);
 }
 
 function startsWithSignature_(text) {

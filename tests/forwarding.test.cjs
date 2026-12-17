@@ -231,7 +231,7 @@ test('fall back to HTML and retrieve a body part stored outside payload data', (
 
 test('T5 removes Japanese and folded English reply quotes and a trailing signature', () => {
   const { format } = harness({});
-  const folded = replyAttribution.replace(' Sender ', '\r\n Sender ');
+  const folded = replyAttribution.replace(' Sender <', '\r\n Sender <\r\n ');
   assert.equal(formattedBody(format, mail(`新しい返信\r\n\r\n${folded}\r\n\r\n> quoted\r\n> more`)), '新しい返信');
   const japanese = '2026年12月18日(金) 10:00 送信者 <sender@example.test>:';
   assert.equal(formattedBody(format, mail(`新しい返信\n${japanese}\n> 引用\n\n-- \n署名`)), '新しい返信');
@@ -250,6 +250,8 @@ test('T5 retains ordinary text among or after reply quotes and unconfirmed separ
   assert.equal(formattedBody(format, mail(ordinary)), ordinary);
   const prose = 'On budget 12, 2026 our notes say the author wrote:';
   assert.match(formattedBody(format, mail(`${prose}\n> 引用`)), /^On budget.*\n\\> 引用$/);
+  assert.equal(formattedBody(format, mail('2026年12月18日(金) 10:00 開始\n議題:\n> 資料の確認')),
+    '2026年12月18日(金) 10:00 開始\n議題:\n\\> 資料の確認');
 });
 
 test('T5 removes forwarded quotes only when there is an authored prefix', () => {
