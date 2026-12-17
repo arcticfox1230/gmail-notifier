@@ -315,6 +315,19 @@ test('T5 retains ordinary text among or after reply quotes and unconfirmed separ
   }
 });
 
+test('T5 detects a quoted Japanese reply header with a slash-separated date', () => {
+  const { format } = harness({});
+  const prefix = '今回の返信\n\n--------------------\n連絡事項\n--------------------';
+  const quote = '> 2026/1/2 09:08、送信者 sender@example.testのメール:\n>\n> 過去の本文';
+  assert.equal(formattedBody(format, mail(`${prefix}\n\n${quote}`)), prefix);
+  assert.equal(formattedBody(format, mail(quote)), '本文なし（引用のみ）');
+  const namedAddress = quote.replace(' sender@example.test', ' <sender@example.test> ');
+  assert.equal(formattedBody(format, mail(`返信\n${namedAddress}\n\n-- \n署名`)), '返信');
+  assert.match(formattedBody(format, mail(`${prefix}\n${quote}\n引用後の追記`)), /過去の本文\n引用後の追記$/);
+  assert.match(formattedBody(format, mail(`${prefix}\n${quote.replace('sender@example.test', '')}`)), /過去の本文$/);
+  assert.match(formattedBody(format, mail(`${prefix}\n> 手順の引用\n\n${quote}`)), /手順の引用[\s\S]*過去の本文$/);
+});
+
 test('T5 removes forwarded quotes only when there is an authored prefix', () => {
   const { format } = harness({});
   const all = `${forwardedHeader}\n\n転送元の本文`;

@@ -106,26 +106,39 @@ function startsWithQuote_(line) {
   return /^[ \t]*>/.test(line);
 }
 
+function isQuotedJapaneseReplyAttribution_(line) {
+  const header = line.match(/^>[ \t]*\d{4}\/(?:0?[1-9]|1[0-2])\/(?:0?[1-9]|[12]\d|3[01])[ \t]+(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?[ \t]*[、,][ \t]*(.+?)[ \t]*のメール[:：]$/);
+  if (!header) return false;
+  const sender = header[1].match(/(?:<[ \t]*([^<>\s]+)[ \t]*>|(?:^|[ \t])([^<>\s]+))$/);
+  return Boolean(sender && normalizeAddress_(sender[1] || sender[2]));
+}
+
 function plainBodyWithoutQuote_(plain) {
   const lines = plain.replace(/\r\n?/g, '\n').split('\n');
+  let previousNonEmpty = '';
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index].trim();
+    const followsQuote = startsWithQuote_(previousNonEmpty);
+    if (line) previousNonEmpty = line;
     if (FORWARDED_MESSAGE_LINE_.test(line) && hasForwardedHeaders_(lines.slice(index + 1))) {
       const prefix = lines.slice(0, index).join('\n');
       return prefix.trim() && !startsWithSignature_(prefix) ? prefix : plain;
     }
-    if (!REPLY_ATTRIBUTION_START_.test(line)) continue;
 
-    let attribution = line;
     let end = index;
-    // 折り返しは、空行・引用行・別の返信元表示の先頭までに限る。
-    while (!isReplyAttribution_(attribution) && end < index + 2) {
-      const continuation = lines[end + 1]?.trim();
-      if (!continuation || startsWithQuote_(continuation) || REPLY_ATTRIBUTION_START_.test(continuation)) break;
-      attribution += ` ${continuation}`;
-      end++;
+    if (REPLY_ATTRIBUTION_START_.test(line)) {
+      let attribution = line;
+      // 折り返しは、空行・引用行・別の返信元表示の先頭までに限る。
+      while (!isReplyAttribution_(attribution) && end < index + 2) {
+        const continuation = lines[end + 1]?.trim();
+        if (!continuation || startsWithQuote_(continuation) || REPLY_ATTRIBUTION_START_.test(continuation)) break;
+        attribution += ` ${continuation}`;
+        end++;
+      }
+      if (!isReplyAttribution_(attribution)) continue;
+    } else if (followsQuote || !isQuotedJapaneseReplyAttribution_(line)) {
+      continue;
     }
-    if (!isReplyAttribution_(attribution)) continue;
 
     const following = lines.slice(end + 1);
     const firstQuote = following.findIndex(text => text.trim());
