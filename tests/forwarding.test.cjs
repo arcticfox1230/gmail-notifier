@@ -178,6 +178,58 @@ test('complete an empty pending list without posting or updating labels', () => 
   }
 });
 
+test('prefilter old pending mail on every page and preserve the exact start boundary', () => {
+  const startAtMs = Date.parse(startAt);
+  const messages = {
+    old: mail('開始より前', { when: startAtMs - 60_000 }),
+    justBefore: mail('境界の1ミリ秒前', { when: startAtMs - 1 }),
+    exact: mail('開始ちょうど', { when: startAtMs }),
+    after: mail('開始の1ミリ秒後', { when: startAtMs + 1 }),
+  };
+  const listQueries = [];
+  const listMessages = query => {
+    assert.deepEqual(Array.from(query.labelIds), [pending]);
+    assert.equal(query.q, `after:${startAtMs / 1000 - 1}`);
+    listQueries.push(query.pageToken);
+    const cutoffMs = Number(query.q.slice('after:'.length)) * 1000;
+    const eligible = Object.keys(messages).filter(id =>
+      messages[id].labelIds.includes(pending) && Number(messages[id].internalDate) > cutoffMs);
+    const index = Number(query.pageToken || 0);
+    return {
+      messages: eligible.slice(index, index + 1).map(id => ({ id })),
+      nextPageToken: index + 1 < eligible.length ? String(index + 1) : undefined,
+    };
+  };
+  const { inspect, run, calls, logs } = harness(messages, { listMessages });
+  inspect();
+  assert.equal(logs[0].prepared, 2);
+  assert.equal(logs[0].skipped, 1);
+  assert.deepEqual(messages.exact.labelIds, [pending]);
+  run();
+  assert.equal(logs[1].sent, 2);
+  assert.equal(logs[1].skipped, 1);
+  assert.deepEqual(listQueries, [undefined, '1', '2', undefined, '1', '2']);
+  assert.deepEqual(calls.filter(call => call.action === 'metadata').map(call => call.id),
+    ['justBefore', 'exact', 'after', 'justBefore', 'exact', 'after']);
+  assert.deepEqual(messages.old.labelIds, [pending]);
+  assert.deepEqual(messages.justBefore.labelIds, [pending]);
+  assert.deepEqual(messages.exact.labelIds, [sent]);
+  assert.deepEqual(messages.after.labelIds, [sent]);
+});
+
+test('omit the list date filter when its lower bound is at or before the Unix epoch', () => {
+  const message = mail('対象本文');
+  const { run, logs } = harness({ one: message }, {
+    properties: { START_AT: '1970-01-01T00:00:01Z' },
+    listMessages: query => {
+      assert.equal(query.q, undefined);
+      return { messages: [{ id: 'one' }] };
+    },
+  });
+  run();
+  assert.equal(logs[0].sent, 1);
+});
+
 test('report a Gmail list exception without logging its raw details', () => {
   const { run, calls, logs } = harness({}, { listMessages: () => {
     throw new Error('RAW_GMAIL_LIST_FAILURE');
@@ -236,6 +288,8 @@ test('T5 removes Japanese and folded English reply quotes and a trailing signatu
   const japanese = '2026年12月18日(金) 10:00 送信者 <sender@example.test>:';
   assert.equal(formattedBody(format, mail(`新しい返信\n${japanese}\n> 引用\n\n-- \n署名`)), '新しい返信');
   assert.equal(formattedBody(format, mail(`${japanese}\n> 引用\n\n-- \n署名`)), '本文なし（引用のみ）');
+  const british = 'On Fri, 18 Sept 2026 at 10:00, Sender <sender@example.test> wrote:';
+  assert.equal(formattedBody(format, mail(`新しい返信\n${british}\n> 引用`)), '新しい返信');
 });
 
 test('T5 retains ordinary text among or after reply quotes and unconfirmed separators', () => {
@@ -252,6 +306,13 @@ test('T5 retains ordinary text among or after reply quotes and unconfirmed separ
   assert.match(formattedBody(format, mail(`${prose}\n> 引用`)), /^On budget.*\n\\> 引用$/);
   assert.equal(formattedBody(format, mail('2026年12月18日(金) 10:00 開始\n議題:\n> 資料の確認')),
     '2026年12月18日(金) 10:00 開始\n議題:\n\\> 資料の確認');
+  const japaneseAttribution = '2026年12月18日(金) 10:00 送信者 <sender@example.test>:';
+  for (const [prefix, attribution] of [
+    ['2026年12月20日(日) 10:00 に変更します', japaneseAttribution],
+    ['On Dec 20, 2026 we meet.', replyAttribution],
+  ]) {
+    assert.equal(formattedBody(format, mail(`${prefix}\n${attribution}\n> 引用`)), prefix);
+  }
 });
 
 test('T5 removes forwarded quotes only when there is an authored prefix', () => {
@@ -271,6 +332,11 @@ test('T5 removes forwarded quotes only when there is an authored prefix', () => 
     .replace(/\n/g, '<br>');
   const htmlForward = htmlGmailQuote(htmlHeader, '<br><div>転送元の本文</div>');
   assert.equal(formattedBody(format, htmlMail(`<div>追記</div>${htmlForward}`)), '追記');
+  const trailingSignature = '<div>--&nbsp;<br>送信者の署名</div>';
+  assert.equal(formattedBody(format, htmlMail(`<div>追記</div>${htmlForward}${trailingSignature}`)), '追記');
+  assert.match(formattedBody(format, htmlMail(`${htmlForward}${trailingSignature}`)), /転送元の本文/);
+  assert.match(formattedBody(format, htmlMail(`<div>追記</div>${htmlForward}<div>末尾の追記</div>${trailingSignature}`)),
+    /転送元の本文[\s\S]*末尾の追記/);
   for (const prefix of ['', '<div>--&nbsp;<br>署名</div>']) {
     const body = formattedBody(format, htmlMail(prefix + htmlForward));
     assert.ok(body.includes('Subject: Original subject'));

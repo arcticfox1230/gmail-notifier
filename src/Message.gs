@@ -2,7 +2,8 @@ const DISCORD_CONTENT_LIMIT_ = 2000;
 const TRUNCATION_SUFFIX_ = '\nTruncated...';
 const QUOTED_REPLY_BODY_ = '本文なし（引用のみ）';
 const FORWARDED_MESSAGE_LINE_ = /^-{5,}\s*(?:Forwarded message|転送メッセージ)\s*-{5,}$/i;
-const ENGLISH_REPLY_DATE_ = /\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\b/i;
+const REPLY_ATTRIBUTION_START_ = /^(?:On\s|\d{4}年)/i;
+const ENGLISH_REPLY_DATE_ = /\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\b/i;
 const HTML_VOID_TAGS_ = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
   'link', 'meta', 'param', 'source', 'track', 'wbr']);
 
@@ -113,14 +114,14 @@ function plainBodyWithoutQuote_(plain) {
       const prefix = lines.slice(0, index).join('\n');
       return prefix.trim() && !startsWithSignature_(prefix) ? prefix : plain;
     }
-    if (!/^(?:On\s|\d{4}年)/i.test(line)) continue;
+    if (!REPLY_ATTRIBUTION_START_.test(line)) continue;
 
     let attribution = line;
     let end = index;
-    // 折り返された返信元の行を、空行や引用行をまたがずに判定する。
+    // 折り返しは、空行・引用行・別の返信元表示の先頭までに限る。
     while (!isReplyAttribution_(attribution) && end < index + 2) {
       const continuation = lines[end + 1]?.trim();
-      if (!continuation || startsWithQuote_(continuation)) break;
+      if (!continuation || startsWithQuote_(continuation) || REPLY_ATTRIBUTION_START_.test(continuation)) break;
       attribution += ` ${continuation}`;
       end++;
     }
@@ -186,7 +187,9 @@ function htmlPrefixBeforeQuote_(html) {
   const prefix = htmlToText_(html.slice(0, wrapper.index));
   const afterWrapper = htmlToText_(html.slice(tags[wrapperEnd].index + tags[wrapperEnd][0].length));
   if (FORWARDED_MESSAGE_LINE_.test(headerLines[0].trim()) && hasForwardedHeaders_(headerLines.slice(1))) {
-    return !afterWrapper.trim() && prefix.trim() && !startsWithSignature_(prefix) ? prefix : null;
+    const hasAuthoredPrefix = prefix.trim() && !startsWithSignature_(prefix);
+    const hasTrailingBody = afterWrapper.trim() && !startsWithSignature_(afterWrapper);
+    return hasAuthoredPrefix && !hasTrailingBody ? prefix : null;
   }
   if (!isReplyAttribution_(headerText.replace(/\s+/g, ' '))) return null;
 

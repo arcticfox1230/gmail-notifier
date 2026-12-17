@@ -27,12 +27,15 @@ Gmail フィルタが付けるラベルと差出人条件を、`PENDING_LABEL` �
 
 ## 転送処理の判断と状態
 
+- 「送信待ち」の一覧は、Gmail API の `after:` に `START_AT` の1秒前を Unix 時刻の秒で渡して絞り込む。開始日時の境界に近い候補は、取得後の受信日時で判定する。検索の下限が Unix エポック以前の場合はラベルで一覧を取得する。 [Gmail API の日時検索](https://developers.google.com/workspace/gmail/api/guides/filtering)
 - Gmail が受け付けた受信日時 `internalDate` と、メール単位のラベルで照合する。差出人は `From` の単独メールアドレスを使い、ローカル部は完全一致、ドメインは大文字小文字を区別せずに照合・表示する。下書き、送信メール、迷惑メール、ごみ箱は対象外とする。 [Gmail API のメッセージ](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages)
 - テキスト本文を優先し、HTML 本文しかない場合は本文のテキストを抽出する。Gmail API の Base64URL は標準 Base64 に正規化してデコードする。本文データがバイト列で渡された場合は、バイト値を検査して使用する。投稿上限は UTF-16 のコード単位で保守的に数え、絵文字のサロゲートペアを途中で切らない。極端に長い件名は、ほかの表示項目と本文の容量を確保するため短縮する。 [Gmail API の MIME パート本文](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages.attachments)
 - Discord に `wait=true` で投稿し、HTTP 200 と投稿 ID を確認してから Gmail のラベルを更新する。成功応答の `X-RateLimit-Remaining` が0の場合は、そのメールを送信済みにしたうえで、`X-RateLimit-Reset-After` に従って残りを保留する。HTTP 429 の場合は `Retry-After`、なければ JSON の `retry_after` を使って実行を中断する。いずれの待機も、適用できる秒数が取得できない場合は15分とし、再開可能時刻を `DISCORD_RETRY_UNTIL_MS` に保持する。既存の待機時刻も有効期間中は引き継ぐ。 [Discord Webhook](https://docs.discord.com/developers/resources/webhook#execute-webhook) · [Discord のレート制限](https://docs.discord.com/developers/topics/rate-limits)
 - HTTP 401・403・404 を受けた Webhook は、同じ宛先への定期・手動の転送を停止し、対象メールを送信待ちに残す。停止状態は URL から内部で計算した識別子を使って保持する。正しい試験用または本番用 Webhook に戻す場合は対象のプロジェクトで URL を設定する。同じ URL の権限を修正した場合は、本人が GAS エディタで `resumeDiscordWebhook` を手動実行する。解除は対象の停止状態だけに作用し、投稿や待機期限の変更を行わない。
 
 ### 問題発生時の実行ログ
+
+`skipped` は一覧取得後の条件判定で除外した件数。日時などの一覧検索条件で除外されたメールは集計の対象外とする。
 
 `postAttempts` は Discord への送信試行数、`confirmedPosts` は Discord の投稿 ID を確認した数、`sent` は Gmail のラベル更新まで完了した数。`elapsedMs` は実行時間で、`failures` には処理段階・定型コード・HTTP 状態・件数を記録する。`confirmedPosts` が `sent` より多ければ、再実行前に Discord の投稿と Gmail のラベルを照合する。
 

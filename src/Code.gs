@@ -119,7 +119,7 @@ function forwardLocked_(inspectOnly) {
   }
 
   const labels = resolveLabels_(config);
-  const snapshot = collectPendingIds_(labels.pending, Math.min(deadline, Date.now() + LISTING_LIMIT_MS_));
+  const snapshot = collectPendingIds_(labels.pending, config.startAt, Math.min(deadline, Date.now() + LISTING_LIMIT_MS_));
   const result = { [successCount]: 0, skipped: 0, failed: 0, deferred: snapshot.hasMore };
   const failures = new Map();
   for (const id of snapshot.ids) {
@@ -215,11 +215,14 @@ function resolveLabels_(config) {
   return { pending: pending.id, sent: sent.id };
 }
 
-function collectPendingIds_(pendingLabel, deadline) {
+function collectPendingIds_(pendingLabel, startAt, deadline) {
   // ラベルを更新する前に ID を集め、ページの途中で検索結果を移動させない。
   const listBy = {
     labelIds: [pendingLabel], maxResults: 500, fields: 'messages(id),nextPageToken,resultSizeEstimate',
   };
+  // 秒単位の検索では開始時刻の1秒前を使い、境界は取得後に internalDate で判定する。
+  const searchAfter = Math.floor(startAt / 1000) - 1;
+  if (searchAfter > 0) listBy.q = `after:${searchAfter}`;
   const ids = new Set();
   let pageToken;
   try {
