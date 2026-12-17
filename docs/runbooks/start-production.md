@@ -117,7 +117,7 @@ npx --yes --package=@google/clasp@3.4.1 -- clasp --user "$gnm_target" push
 
 ### 汎用側の初回追加
 
-1. 本人が汎用 Gmail に `GN-汎用-送信待ち` と `GN-汎用-送信済み` などのラベルを用意し、選んだ From に「送信待ち」を付けるフィルタを作る。Event Notifier の対象と照合し、既存の一致メールへの一括適用のチェックを外す。Discord に汎用側の専用 Webhook を用意し、投稿先の閲覧権限を確認する。
+1. 本人が、認証コードやパスワード再設定メールなどを送ることがある送信元を汎用側の候補から外し、残りを Event Notifier の対象と照合する。汎用 Gmail に `GN-汎用-送信待ち` と `GN-汎用-送信済み` などのラベルを用意し、条件に合うメールに「送信待ち」を付けるフィルタを作る。既存の一致メールへの一括適用のチェックを外す。Discord に汎用側の専用 Webhook を用意し、投稿先の閲覧権限を確認する。 [汎用側の送信元の条件](../requirements.md#利用目的と対象)
 2. 汎用 Gmail と同じ Google アカウントで [Apps Script のユーザー設定](https://script.google.com/home/usersettings) を開き、Apps Script API を有効にしてから clasp にログインする。
 
    ```sh
@@ -137,7 +137,7 @@ npx --yes --package=@google/clasp@3.4.1 -- clasp --user "$gnm_target" push
    ```
 
 5. [共通のソース展開と反映](#共通のソース展開と反映)に進む。`gnm_target` に `gmail-notifier-general`、`gnm_release` にメイン側とそろえる検証済みの短縮コミット ID を指定する。
-6. [運用開始と初回到達の確認](#運用開始と初回到達の確認)に沿って、汎用側の From、Webhook、ラベル、フィルタ準備後の `START_AT` と、必要に応じてメンション先を設定する。送信元が複数なら `ALLOWED_SENDERS` にカンマ区切りで指定し、フィルタの条件も対応させる。汎用アカウントで `inspectPendingMail` を実行してから、同じアカウントで15分トリガーを1本登録する。初回到達は[汎用追加時の確認項目](../mvp-plan.md#汎用追加時の確認項目)に従う。
+6. [運用開始と初回到達の確認](#運用開始と初回到達の確認)に沿って、手順1で確認した From、汎用側の Webhook、ラベル、フィルタ準備後の `START_AT` と、必要に応じてメンション先を設定する。送信元が複数なら `ALLOWED_SENDERS` にカンマ区切りで指定し、フィルタの条件も対応させる。汎用アカウントで `inspectPendingMail` を実行してから、同じアカウントで15分トリガーを1本登録する。初回到達は[汎用追加時の確認項目](../mvp-plan.md#汎用追加時の確認項目)に従う。
 
 ### 両プロジェクトの版更新
 

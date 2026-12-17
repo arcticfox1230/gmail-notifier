@@ -48,3 +48,20 @@
 - 要件、開発文書、プロジェクト・課題管理の正本は `docs/` に置き、再利用する運用手順は `docs/runbooks/` に置きます。課題一覧では親プロジェクトを `gmail-notifier` とし、所属・状態・次の行動・詳細の参照先を管理します。
 - コードと文書は Git で管理し、本プロジェクトの版および GAS に反映した版の識別には短縮コミット ID を使います。Engineering Governance の適用版は完全なコミット ID と確認日を記録します。Git の代行は依頼で許可された操作に限ります。
 - 文書変更後は用語チェック・参照リンクの確認・意味のレビューを行います。本プロジェクトの固有用語・検出ルールは[用語集](docs/glossary.md)、検査の範囲と実行方法は[文書検証手順](docs/validation.md)で管理します。プロジェクト直下から `python3 -B scripts/check_docs.py` を実行します。既定検査の未導入・未実施・検査不能は区別して報告し、検証結果と残作業は既存の案件記録へ戻します。
+
+## Claude CLI レビュー
+
+- Claude CLI のレビューは実装前の計画と本番反映前の差分に限ります。
+- Codex が所見を正本と照合して採否を決め、重大な所見を修正した場合に限り1回再確認します。
+- レビュー用ファイルは作らず、採否を既存の課題の記録に1〜2行で残します。
+- 未追跡の新規ファイルは `git diff HEAD` に出ないため、依頼文にファイル名を書きます。
+- 計画だけをレビューする場合は `git diff` を使わず、依頼文に対象の文書と見出しを書きます。
+
+レビューでは必ず `--model opus --effort high` を明示します。差分レビューはプロジェクト直下で次のコマンドを実行します。
+
+```sh
+git diff HEAD | claude -p "この差分をレビューしてください。CLAUDE.md の役割に従い、結果だけを返してください。" \
+  --model opus --effort high \
+  --tools "Read" --add-dir ../engineering-governance --strict-mcp-config \
+  --no-session-persistence --max-budget-usd 2
+```
