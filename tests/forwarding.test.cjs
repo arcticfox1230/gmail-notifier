@@ -26,6 +26,31 @@ function mail(text, { labels = [pending], from = allowedSender, when = Date.pars
   };
 }
 
+const replyAttribution = 'On Fri, Dec 18, 2026 at 10:00 AM Sender <sender@example.test> wrote:';
+const forwardedHeader = [
+  '---------- Forwarded message ---------',
+  'From: Sender <sender@example.test>',
+  'Date: Fri, Dec 18, 2026 at 10:00 AM',
+  'Subject: Original subject',
+].join('\n');
+const htmlReplyAttribution = replyAttribution.replace('<sender@example.test>', '&lt;sender@example.test&gt;');
+
+function htmlMail(html, plain) {
+  const message = mail('');
+  message.payload.mimeType = 'multipart/alternative';
+  message.payload.parts = plain === undefined ? [] : [textPart(plain)];
+  message.payload.parts.push(textPart(html, 'text/html'));
+  return message;
+}
+
+function htmlGmailQuote(attribution, quote, tail = '') {
+  return `<div class="gmail_quote gmail_quote_container"><div dir="ltr" class="gmail_attr">${attribution}</div>${quote}${tail}</div>`;
+}
+
+function formattedBody(format, message) {
+  return format(message, allowedSender, 'one').split('\n\n本文:\n')[1];
+}
+
 function harness(messages, options = {}) {
   const calls = [];
   const logs = [];
@@ -202,6 +227,112 @@ test('fall back to HTML and retrieve a body part stored outside payload data', (
   assert.equal(posts[0].request.flags, 4);
   assert.equal(posts[0].redirects, false);
   assert.match(posts[0].url, /\?wait=true$/);
+});
+
+test('T5 removes Japanese and folded English reply quotes and a trailing signature', () => {
+  const { format } = harness({});
+  const folded = replyAttribution.replace(' Sender ', '\r\n Sender ');
+  assert.equal(formattedBody(format, mail(`新しい返信\r\n\r\n${folded}\r\n\r\n> quoted\r\n> more`)), '新しい返信');
+  const japanese = '2026年12月18日(金) 10:00 送信者 <sender@example.test>:';
+  assert.equal(formattedBody(format, mail(`新しい返信\n${japanese}\n> 引用\n\n-- \n署名`)), '新しい返信');
+  assert.equal(formattedBody(format, mail(`${japanese}\n> 引用\n\n-- \n署名`)), '本文なし（引用のみ）');
+});
+
+test('T5 retains ordinary text among or after reply quotes and unconfirmed separators', () => {
+  const { format } = harness({});
+  for (const tail of ['途中の返信\n> 後半', '末尾の返信', '末尾の返信\n-- \n署名', '--\n通常の本文']) {
+    const reply = mail(`${replyAttribution}\n> 引用\n${tail}`);
+    const result = formattedBody(format, reply);
+    assert.match(result, /引用/);
+    assert.ok(result.includes(tail.split('\n')[0]));
+  }
+  const ordinary = '通常本文\n---------- Forwarded message ---------\nFrom: 表の列\n続き';
+  assert.equal(formattedBody(format, mail(ordinary)), ordinary);
+  const prose = 'On budget 12, 2026 our notes say the author wrote:';
+  assert.match(formattedBody(format, mail(`${prose}\n> 引用`)), /^On budget.*\n\\> 引用$/);
+});
+
+test('T5 removes forwarded quotes only when there is an authored prefix', () => {
+  const { format } = harness({});
+  const all = `${forwardedHeader}\n\n転送元の本文`;
+  const japanese = all.replace('Forwarded message', '転送メッセージ').replace('From:', '差出人:')
+    .replace('Date:', '日付:').replace('Subject:', '件名:');
+  assert.equal(formattedBody(format, mail(`追記\n\n${japanese}`)), '追記');
+  for (const prefix of ['', '-- \n署名\n\n']) {
+    const body = formattedBody(format, mail(prefix + all));
+    assert.ok(body.includes('Subject: Original subject'));
+    assert.ok(body.endsWith('転送元の本文'));
+    assert.equal(body.includes('本文なし（引用のみ）'), false);
+  }
+
+  const htmlHeader = forwardedHeader.replace('<sender@example.test>', '&lt;sender@example.test&gt;')
+    .replace(/\n/g, '<br>');
+  const htmlForward = htmlGmailQuote(htmlHeader, '<br><div>転送元の本文</div>');
+  assert.equal(formattedBody(format, htmlMail(`<div>追記</div>${htmlForward}`)), '追記');
+  for (const prefix of ['', '<div>--&nbsp;<br>署名</div>']) {
+    const body = formattedBody(format, htmlMail(prefix + htmlForward));
+    assert.ok(body.includes('Subject: Original subject'));
+    assert.ok(body.endsWith('転送元の本文'));
+    assert.equal(body.includes('本文なし（引用のみ）'), false);
+  }
+});
+
+test('T5 preserves quoted-only reply detection when HTML is also present', () => {
+  const { format } = harness({});
+  const reply = htmlGmailQuote(htmlReplyAttribution, '<blockquote><div>HTML の引用</div></blockquote>');
+  assert.equal(formattedBody(format, htmlMail(reply, `${replyAttribution}\n> 引用`)), '本文なし（引用のみ）');
+  assert.equal(formattedBody(format, htmlMail('<div>HTML 側だけの本文</div>', `${replyAttribution}\n> 引用`)), '本文なし（引用のみ）');
+  assert.equal(formattedBody(format, htmlMail(reply, ' \n')), '本文なし（引用のみ）');
+  assert.equal(formattedBody(format, htmlMail('<div><br></div>', '')), '（本文なし）');
+});
+
+test('T5 uses Gmail HTML structure and preserves ambiguous or trailing text', () => {
+  const { format } = harness({});
+  const quoted = '<blockquote><div>引用</div><blockquote>入れ子</blockquote></blockquote>';
+  const valid = htmlGmailQuote(htmlReplyAttribution, quoted);
+  assert.equal(formattedBody(format, htmlMail(`<div>追記</div>${valid}`)), '追記');
+  assert.equal(formattedBody(format, htmlMail(`${valid}<div>--&nbsp;<br>署名</div>`)), '本文なし（引用のみ）');
+  for (const html of [
+    htmlGmailQuote(htmlReplyAttribution, quoted, '<div>途中の追記</div>'),
+    `${valid}<div>末尾の追記</div>`,
+    `<div class="gmail_quote"><div class="gmail_attr">${htmlReplyAttribution}</div><blockquote>引用</div>`,
+    htmlGmailQuote(htmlReplyAttribution, '<blockquote><div>引用</blockquote><div>曖昧な構造</div>'),
+    '<div class="gmail_quote"><blockquote>引用</blockquote></div>',
+    '<div>通常本文</div><blockquote>引用</blockquote>',
+    `<p title='<div class="gmail_quote">'>通常本文</p>${valid}<p>末尾の追記</p>`,
+  ]) {
+    const body = formattedBody(format, htmlMail(html));
+    assert.ok(body.includes('引用'), body);
+    assert.notEqual(body, '本文なし（引用のみ）');
+  }
+});
+
+test('T6 measures the selected body and updates Gmail only after a confirmed post', () => {
+  const quote = `${replyAttribution}\n> ${'り'.repeat(2200)}`;
+  const messages = {
+    reply: mail(`短い追記\n${quote}`),
+    longReply: mail(`${'🙂'.repeat(1100)}\n${quote}`),
+    forward: mail(`${forwardedHeader}\n\n${'ふ'.repeat(2200)}`),
+  };
+  const mention = '123456789012345678';
+  const { run, calls, logs } = harness(messages, { properties: { DISCORD_MENTION_USER_ID: mention } });
+  run();
+  const posts = calls.filter(call => call.action === 'post').map(call => call.request.content);
+  assert.equal(posts.length, 3);
+  assert.equal(posts[0].split('\n\n本文:\n')[1], '短い追記');
+  assert.ok(posts[0].startsWith(`<@${mention}>\n`));
+  assert.match(posts[2], /Subject: Original subject/);
+  for (const post of posts.slice(1)) {
+    assert.ok(post.length <= 2000);
+    assert.match(post, /\nTruncated\.\.\.$/);
+    assert.doesNotMatch(post, /[\uD800-\uDFFF]/u);
+  }
+  assert.deepEqual(calls.filter(call => ['post', 'modify'].includes(call.action)).map(call => call.action),
+    ['post', 'modify', 'post', 'modify', 'post', 'modify']);
+  assert.equal(logs[0].confirmedPosts, 3);
+  assert.equal(logs[0].sent, 3);
+  assert.equal(logs[0].failed, 0);
+  for (const message of Object.values(messages)) assert.deepEqual(message.labelIds, [sent]);
 });
 
 test('mention only the configured user and treat mention syntax in mail as text', () => {

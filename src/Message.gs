@@ -1,5 +1,10 @@
 const DISCORD_CONTENT_LIMIT_ = 2000;
 const TRUNCATION_SUFFIX_ = '\nTruncated...';
+const QUOTED_REPLY_BODY_ = '本文なし（引用のみ）';
+const FORWARDED_MESSAGE_LINE_ = /^-{5,}\s*(?:Forwarded message|転送メッセージ)\s*-{5,}$/i;
+const ENGLISH_REPLY_DATE_ = /\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\b/i;
+const HTML_VOID_TAGS_ = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
+  'link', 'meta', 'param', 'source', 'track', 'wbr']);
 
 function headerValues_(headers, name) {
   return (headers || []).filter(header => header.name.toLowerCase() === name.toLowerCase())
@@ -62,11 +67,140 @@ function messageBody_(payload, id) {
   if (plainPart) {
     const plain = readBodyPart_(plainPart, id);
     if (plain.trim()) {
-      return plain;
+      return plainBodyWithoutQuote_(plain);
     }
   }
   const htmlPart = findBodyPart_(payload, 'text/html');
-  return htmlPart ? htmlToText_(readBodyPart_(htmlPart, id)) : '';
+  return htmlPart ? htmlBodyWithoutQuote_(readBodyPart_(htmlPart, id)) : '';
+}
+
+function hasForwardedHeaders_(lines) {
+  const first = lines.findIndex(line => line.trim());
+  if (first < 0 || !/^(?:From|差出人|送信者)\s*[:：]\s*\S/i.test(lines[first].trim())) {
+    return false;
+  }
+  for (const line of lines.slice(first + 1, first + 5)) {
+    if (!line.trim()) break;
+    if (/^(?:Date|日付|日時|送信日時)\s*[:：]\s*\S/i.test(line.trim())) return true;
+  }
+  return false;
+}
+
+function isReplyAttribution_(text) {
+  const english = /^On\s+(?:\w{3},?\s+)?((?:[A-Za-z]{3,9}\s+\d{1,2})|(?:\d{1,2}\s+[A-Za-z]{3,9})),?\s+\d{4}\b.+\bwrote:$/i;
+  const japanese = /^\d{4}年\d{1,2}月\d{1,2}日\s*(?:[（(][^）)]{1,3}[）)])?\s+\d{1,2}:\d{2}\s+.+[:：]$/;
+  return ENGLISH_REPLY_DATE_.test(text.match(english)?.[1] || '') || japanese.test(text);
+}
+
+function startsWithSignature_(text) {
+  return /^[\s\u00a0]*--[ \u00a0][ \t\u00a0]*(?:\n|$)/.test(text);
+}
+
+function startsWithQuote_(line) {
+  return /^[ \t]*>/.test(line);
+}
+
+function plainBodyWithoutQuote_(plain) {
+  const lines = plain.replace(/\r\n?/g, '\n').split('\n');
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index].trim();
+    if (FORWARDED_MESSAGE_LINE_.test(line) && hasForwardedHeaders_(lines.slice(index + 1))) {
+      const prefix = lines.slice(0, index).join('\n');
+      return prefix.trim() && !startsWithSignature_(prefix) ? prefix : plain;
+    }
+    if (!/^(?:On\s|\d{4}年)/i.test(line)) continue;
+
+    let attribution = line;
+    let end = index;
+    // 折り返された返信元の行を、空行や引用行をまたがずに判定する。
+    while (!isReplyAttribution_(attribution) && end < index + 2) {
+      const continuation = lines[end + 1]?.trim();
+      if (!continuation || startsWithQuote_(continuation)) break;
+      attribution += ` ${continuation}`;
+      end++;
+    }
+    if (!isReplyAttribution_(attribution)) continue;
+
+    const following = lines.slice(end + 1);
+    const firstQuote = following.findIndex(text => text.trim());
+    if (firstQuote < 0 || !startsWithQuote_(following[firstQuote])) continue;
+    const afterQuote = following.findIndex(text => text.trim() && !startsWithQuote_(text));
+    if (afterQuote !== -1) {
+      const tail = following.slice(afterQuote);
+      if (!startsWithSignature_(tail[0]) || tail.some(startsWithQuote_)) return plain;
+    }
+    return lines.slice(0, index).join('\n').trim() || QUOTED_REPLY_BODY_;
+  }
+  return plain;
+}
+
+function hasGmailHtmlClass_(tag, name) {
+  if (!tag || tag[1] || tag[2].toLowerCase() !== 'div') return false;
+  const attribute = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
+  for (const match of tag[3].matchAll(attribute)) {
+    if (match[1].toLowerCase() === 'class') {
+      return (match[2] ?? match[3] ?? match[4] ?? '').split(/\s+/).includes(name);
+    }
+  }
+  return false;
+}
+
+function closingHtmlTag_(tags, openingIndex) {
+  const opened = [];
+  for (let index = openingIndex; index < tags.length; index++) {
+    const tag = tags[index];
+    const name = tag[2].toLowerCase();
+    if (HTML_VOID_TAGS_.has(name)) continue;
+    if (tag[0].endsWith('/>')) return -1;
+    if (tag[1]) {
+      if (opened.pop() !== name) return -1;
+      if (opened.length === 0) return index;
+    } else {
+      opened.push(name);
+    }
+  }
+  return -1;
+}
+
+function htmlPrefixBeforeQuote_(html) {
+  const tags = Array.from(html.matchAll(/<(\/?)([a-z][\w:-]*)(?=[\s/>])((?:[^"'<>]|"[^"]*"|'[^']*')*)>/gi));
+  const wrapperIndex = tags.findIndex(tag => hasGmailHtmlClass_(tag, 'gmail_quote'));
+  if (wrapperIndex === -1) return null;
+  const wrapper = tags[wrapperIndex];
+  const headerIndex = wrapperIndex + 1;
+  const header = tags[headerIndex];
+  if (!hasGmailHtmlClass_(header, 'gmail_attr') ||
+      html.slice(wrapper.index + wrapper[0].length, header.index).trim()) return null;
+
+  const wrapperEnd = closingHtmlTag_(tags, wrapperIndex);
+  const headerEnd = closingHtmlTag_(tags, headerIndex);
+  if (headerEnd === -1 || wrapperEnd <= headerEnd) return null;
+
+  const headerText = htmlToText_(html.slice(header.index, tags[headerEnd].index)).trim();
+  const headerLines = headerText.split(/\r\n?|\n/);
+  const prefix = htmlToText_(html.slice(0, wrapper.index));
+  const afterWrapper = htmlToText_(html.slice(tags[wrapperEnd].index + tags[wrapperEnd][0].length));
+  if (FORWARDED_MESSAGE_LINE_.test(headerLines[0].trim()) && hasForwardedHeaders_(headerLines.slice(1))) {
+    return !afterWrapper.trim() && prefix.trim() && !startsWithSignature_(prefix) ? prefix : null;
+  }
+  if (!isReplyAttribution_(headerText.replace(/\s+/g, ' '))) return null;
+
+  const quoteIndex = tags.findIndex((tag, index) => index > headerEnd && tag[2].toLowerCase() !== 'br');
+  if (quoteIndex === -1 || quoteIndex >= wrapperEnd) return null;
+  const quote = tags[quoteIndex];
+  const beforeQuote = htmlToText_(html.slice(tags[headerEnd].index + tags[headerEnd][0].length, quote.index));
+  if (quote[1] || quote[2].toLowerCase() !== 'blockquote' || beforeQuote.trim()) return null;
+
+  const quoteEnd = closingHtmlTag_(tags, quoteIndex);
+  if (quoteEnd === -1 || quoteEnd >= wrapperEnd) return null;
+  const insideTail = htmlToText_(html.slice(tags[quoteEnd].index + tags[quoteEnd][0].length, tags[wrapperEnd].index));
+  const tail = `${insideTail}\n${afterWrapper}`;
+  return !tail.trim() || startsWithSignature_(tail) ? prefix.trim() || QUOTED_REPLY_BODY_ : null;
+}
+
+function htmlBodyWithoutQuote_(html) {
+  const visible = visibleHtml_(html);
+  return htmlPrefixBeforeQuote_(visible) ?? htmlToText_(visible);
 }
 
 function readBodyPart_(part, id) {
@@ -114,12 +248,15 @@ function gmailBodyBytes_(data) {
   return formatStep_('BODY_BASE64_DECODE_FAILED', () => Utilities.base64Decode(standard));
 }
 
+function visibleHtml_(html) {
+  return html.replace(/<!--[\s\S]*?(?:-->|$)/g, '')
+    .replace(/<(head|script|style|template)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, '');
+}
+
 function htmlToText_(html) {
   const entities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ',
     hellip: '…', ndash: '–', mdash: '—', bull: '•' };
-  return html.replace(/<!--[\s\S]*?(?:-->|$)/g, '')
-    .replace(/<(head|script|style|template)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, '')
-    .replace(/<\s*br\b[^>]*>|<\/(?:p|div|li|tr|h[1-6])\s*>/gi, '\n')
+  return html.replace(/<\s*br\b[^>]*>|<\/(?:p|div|li|tr|h[1-6])\s*>/gi, '\n')
     .replace(/<(?:[^"'<>]|"[^"]*"|'[^']*')*>/g, '')
     .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (entity, key) => {
       if (!key.startsWith('#')) {
