@@ -1,6 +1,6 @@
 # 本番の Gmail 転送を開始する
 
-メイン用は、個人用 Gmail に届く Newberry Sound のメールと、本人だけが閲覧できる Discord の専用チャンネルを対象とする。反映版は[メイン側の実施記録](../mvp-plan.md#task-003--検証済みの版を本番に反映)で確認する。汎用 Gmail の作業は[汎用 Gmail の初回追加と版更新](#汎用-gmail-の初回追加と版更新)を参照する。 [初回 MVP の要件](../requirements.md)
+メイン用は、個人用 Gmail に届く Newberry Sound のメールと、本人だけが閲覧できる Discord の専用チャンネルを対象とする。反映版は[メイン側の実施記録](../mvp-plan.md#task-003--検証済みの版を本番に反映)で確認する。汎用 Gmail の作業は[汎用 Gmail の初回追加と版更新](#汎用-gmail-の初回追加と版更新)を参照する。 [要件](../requirements.md)
 
 ## 本番専用の投稿先と Gmail を準備
 

@@ -1,6 +1,6 @@
 # 固有用語集
 
-共通用語は Engineering Governance の[共通用語集](../../engineering-governance/docs/glossary.md)を参照する。固有用語の適用先は[初回 MVP の要件](requirements.md)。製品仕様に由来する名称は同文書の公式資料を参照する。2026-12-14 に本プロジェクトでの用法を確認した。
+共通用語は Engineering Governance の[共通用語集](../../engineering-governance/docs/glossary.md)を参照する。固有用語の適用先は[要件](requirements.md)。製品仕様に由来する名称は同文書の公式資料を参照する。2026-12-14 に本プロジェクトでの用法を確認した。
 
 | 推奨表記 | 英語または識別子 | 定義と適用文脈 | 旧称・表記揺れ |
 | --- | --- | --- | --- |
@@ -26,13 +26,13 @@
   "targets": [
     "AGENTS.md",
     "docs/backlog.md",
+    "docs/completed-tasks.md",
     "docs/configuration.md",
     "docs/glossary.md",
     "docs/mvp-plan.md",
     "docs/requirements.md",
     "docs/runbooks/start-production.md",
     "docs/runbooks/verify-forwarding.md",
-    "docs/task-009-doc-structure-review.md",
     "docs/validation.md"
   ],
   "allow": []

@@ -46,4 +46,4 @@ Gmail フィルタが付けるラベルと差出人条件を、`PENDING_LABEL` �
 
 ログには定型情報を記録する。Webhook URL、内部識別子、差出人、件名、本文、HTTP 応答本文や生ヘッダーは記録しない。
 
-運用時の合意事項は[初回 MVP の要件](requirements.md)、試験と運用開始の条件は[開発計画](mvp-plan.md)を参照する。
+運用時の合意事項は[要件](requirements.md)、試験と運用開始の条件は[開発計画](mvp-plan.md)を参照する。
