@@ -1,11 +1,12 @@
-import { Buffer } from 'node:buffer';
-import { timingSafeEqual } from 'node:crypto';
-
 const tokenPattern = /^[a-f0-9]{64}$/;
 const webhookPattern = /^https:\/\/discord\.com\/api\/(?:v[0-9]+\/)?webhooks\/[0-9]+\/[A-Za-z0-9_-]+$/;
 const webhookBlockStatuses = new Set([401, 403, 404]);
 // Discord codes for an unknown channel/webhook, missing access/permissions, or an invalid webhook token.
 const webhookBlockCodes = new Set([10003, 10015, 50001, 50013, 50027]);
+const tokenEncoder = new TextEncoder();
+
+/** @typedef {SubtleCrypto & { timingSafeEqual(left: Uint8Array, right: Uint8Array): boolean }} WorkersSubtleCrypto */
+const workerCrypto = /** @type {WorkersSubtleCrypto} */ (crypto.subtle);
 
 export default {
   async fetch(request, env) {
@@ -20,7 +21,7 @@ export default {
     const authorization = request.headers.get('Authorization') || '';
     const supplied = authorization.slice('Bearer '.length);
     if (!authorization.startsWith('Bearer ') || !tokenPattern.test(supplied) ||
-        !timingSafeEqual(Buffer.from(supplied), Buffer.from(token))) {
+        !workerCrypto.timingSafeEqual(tokenEncoder.encode(supplied), tokenEncoder.encode(token))) {
       return new Response(null, { status: 401, headers: { 'X-Gmail-Notifier-Relay-Error': 'auth' } });
     }
 

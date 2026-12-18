@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { timingSafeEqual } from 'node:crypto';
+import { after, test } from 'node:test';
 import worker from '../relay/worker.mjs';
+
+// Node's Web Crypto does not provide the Workers timingSafeEqual extension.
+Object.defineProperty(crypto.subtle, 'timingSafeEqual', { configurable: true, value: timingSafeEqual });
+after(() => { delete crypto.subtle.timingSafeEqual; });
 
 const env = {
   DISCORD_RELAY_TOKEN: 'a'.repeat(64),
