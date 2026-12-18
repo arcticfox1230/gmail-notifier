@@ -12,6 +12,9 @@ const sent = 'Label_done';
 const startAt = '2026-12-15T10:00:00+09:00';
 const runTime = Date.parse(startAt) + 60_000;
 const mockWebhook = ['https://discord.com', 'api', 'webhooks', '0', 'TEST_PLACEHOLDER'].join('/');
+const mockRelay = 'https://gmail-notifier-relay-test.example.workers.dev';
+const relayToken = 'a'.repeat(64);
+const relayProperties = { DISCORD_RELAY_URL: `${mockRelay}/`, DISCORD_RELAY_TOKEN: relayToken };
 
 function textPart(text, mimeType = 'text/plain', extra = {}) {
   return { mimeType, body: { data: Buffer.from(text).toString('base64url') }, ...extra };
@@ -112,7 +115,10 @@ function harness(messages, options = {}) {
       },
     } },
     UrlFetchApp: { fetch: (url, request) => {
-      calls.push({ action: 'post', url, request: JSON.parse(request.payload), redirects: request.followRedirects });
+      calls.push({
+        action: 'post', url, request: JSON.parse(request.payload),
+        redirects: request.followRedirects, authorization: request.headers?.Authorization,
+      });
       const response = responses.shift() || {};
       return {
         getResponseCode: () => response.status ?? statuses.shift() ?? 200,
@@ -278,6 +284,7 @@ test('fall back to HTML and retrieve a body part stored outside payload data', (
   assert.deepEqual(posts[0].request.allowed_mentions, { parse: [] });
   assert.equal(posts[0].request.flags, 4);
   assert.equal(posts[0].redirects, false);
+  assert.equal(posts[0].authorization, undefined);
   assert.match(posts[0].url, /\?wait=true$/);
 });
 
@@ -517,6 +524,82 @@ test('record the Discord rate limit scope and timing without logging unrelated h
   }]);
   assert.equal(waiting.properties.DISCORD_RETRY_UNTIL_MS, String(runTime + 2500));
   assert.doesNotMatch(JSON.stringify(waiting.logs), /RAW_HEADER_VALUE|RAW_RESPONSE_VALUE|Set-Cookie|TEST_PLACEHOLDER/);
+});
+
+test('forward through the relay using its token and update Gmail only after a receipt', () => {
+  const messages = { one: mail('架空の本文') };
+  const { run, calls, logs } = harness(messages, {
+    properties: { ...relayProperties, DISCORD_WEBHOOK_URL: '' },
+  });
+  run();
+  const [post] = calls.filter(call => call.action === 'post');
+  assert.equal(post.url, mockRelay);
+  assert.equal(post.authorization, `Bearer ${relayToken}`);
+  assert.equal(post.redirects, false);
+  assert.deepEqual(calls.filter(call => ['post', 'modify'].includes(call.action)).map(call => call.action),
+    ['post', 'modify']);
+  assert.deepEqual(messages.one.labelIds, [sent]);
+  assert.equal(logs[0].postAttempts, 1);
+  assert.equal(logs[0].confirmedPosts, 1);
+  assert.equal(logs[0].sent, 1);
+  assert.doesNotMatch(JSON.stringify(logs), /a{64}|架空の本文|workers\.dev/);
+});
+
+test('reject a partial or invalid relay configuration before accessing Gmail or posting', () => {
+  for (const properties of [
+    { DISCORD_RELAY_URL: mockRelay },
+    { DISCORD_RELAY_TOKEN: relayToken },
+    { ...relayProperties, DISCORD_RELAY_URL: `${mockRelay}/other` },
+    { ...relayProperties, DISCORD_RELAY_URL: 'https://example.test' },
+    { ...relayProperties, DISCORD_RELAY_TOKEN: 'short' },
+  ]) {
+    const { run, calls } = harness({ one: mail('架空の本文') }, { properties });
+    assert.throws(run, /INVALID_DISCORD_RELAY_CONFIG/);
+    assert.deepEqual(calls.map(call => call.action), ['release']);
+  }
+});
+
+test('retain pending labels on relay authentication failure and resume only after manual recovery', () => {
+  const messages = { one: mail('架空の本文') };
+  const fixture = harness(messages, { properties: relayProperties, responses: [
+    { status: 401, headers: { 'X-Gmail-Notifier-Relay-Error': 'auth' }, body: '' },
+    { status: 200 },
+  ] });
+  assert.throws(fixture.run, /FORWARDING_INCOMPLETE/);
+  assert.equal(fixture.logs[0].failures[0].code, 'RELAY_AUTH_REJECTED');
+  assert.equal(fixture.logs[0].confirmedPosts, 0);
+  assert.deepEqual(messages.one.labelIds, [pending]);
+  fixture.run();
+  assert.equal(fixture.logs.at(-1).status, 'webhook_blocked');
+  assert.deepEqual(fixture.calls.filter(call => call.action === 'post').map(call => call.url), [mockRelay]);
+  fixture.properties.DISCORD_RELAY_TOKEN = 'b'.repeat(64);
+  fixture.resume();
+  assert.equal(fixture.logs.at(-1).status, 'unblocked');
+  fixture.run();
+  assert.deepEqual(messages.one.labelIds, [sent]);
+});
+
+test('save a relayed 429 deadline, avoid all posts before it, then retry the same route', () => {
+  const messages = { one: mail('架空の本文') };
+  const fixture = harness(messages, { properties: relayProperties, responses: [
+    { status: 429, headers: { 'Retry-After': '3492' }, body: 'Rate limited' },
+    { status: 200 },
+  ] });
+  assert.throws(fixture.run, /FORWARDING_INCOMPLETE/);
+  assert.equal(fixture.logs[0].failures[0].code, 'RATE_LIMITED');
+  assert.equal(fixture.logs[0].confirmedPosts, 0);
+  assert.equal(fixture.properties.DISCORD_RETRY_UNTIL_MS, String(runTime + 3_492_000));
+  assert.deepEqual(messages.one.labelIds, [pending]);
+  fixture.advanceTime(3_491_999);
+  fixture.run();
+  assert.equal(fixture.logs.at(-1).status, 'rate_limit_wait');
+  assert.equal(fixture.logs.at(-1).postAttempts, 0);
+  assert.deepEqual(fixture.calls.filter(call => call.action === 'post').map(call => call.url), [mockRelay]);
+  fixture.advanceTime(1);
+  fixture.run();
+  assert.equal(fixture.logs.at(-1).confirmedPosts, 1);
+  assert.deepEqual(messages.one.labelIds, [sent]);
+  assert.deepEqual(fixture.calls.filter(call => call.action === 'post').map(call => call.url), [mockRelay, mockRelay]);
 });
 
 test('use an unknown rate limit scope and the normal fallback for unusable headers', () => {

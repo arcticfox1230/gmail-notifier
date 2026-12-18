@@ -27,7 +27,7 @@ function inspectPendingMail() {
   runPendingMail_(true);
 }
 
-/** 権限を修正した後、現在の Webhook の停止状態を手動で解除する。 */
+/** 権限を修正した後、現在の送信経路の停止状態を手動で解除する。 */
 function resumeDiscordWebhook() {
   const event = 'discord_webhook_resume';
   const lock = LockService.getScriptLock();
@@ -38,7 +38,7 @@ function resumeDiscordWebhook() {
   try {
     const properties = PropertiesService.getScriptProperties();
     const values = properties.getProperties();
-    const key = discordBlockKey_(readConfig_(values).webhook);
+    const key = discordBlockKey_(readConfig_(values).endpoint);
     const httpStatus = Number(values[key]);
     if (!WEBHOOK_BLOCK_STATUSES_.includes(httpStatus)) {
       console.info(JSON.stringify({ event, status: 'not_blocked' }));
@@ -99,7 +99,7 @@ function forwardLocked_(inspectOnly) {
     return { status: 'before_start', [successCount]: 0 };
   }
   const discord = inspectOnly ? null : {
-    properties, blockKey: discordBlockKey_(config.webhook), postAttempts: 0, confirmedPosts: 0,
+    properties, blockKey: discordBlockKey_(config.endpoint), postAttempts: 0, confirmedPosts: 0,
     rateLimit: null,
   };
   if (discord) {
@@ -165,8 +165,15 @@ function forwardLocked_(inspectOnly) {
 }
 
 function readConfig_(values) {
+  const relayUrl = (values.DISCORD_RELAY_URL || '').trim();
+  const relayToken = (values.DISCORD_RELAY_TOKEN || '').trim();
   const webhook = (values.DISCORD_WEBHOOK_URL || '').trim();
-  if (!/^https:\/\/discord\.com\/api\/(?:v[0-9]+\/)?webhooks\/[0-9]+\/[A-Za-z0-9_-]+$/.test(webhook)) {
+  if (relayUrl || relayToken) {
+    if (!/^https:\/\/[a-z0-9]+(?:-[a-z0-9]+)*\.[a-z0-9]+(?:-[a-z0-9]+)*\.workers\.dev\/?$/.test(relayUrl) ||
+        !/^[a-f0-9]{64}$/.test(relayToken)) {
+      throw new ForwardingFailure_('configuration', 'INVALID_DISCORD_RELAY_CONFIG');
+    }
+  } else if (!/^https:\/\/discord\.com\/api\/(?:v[0-9]+\/)?webhooks\/[0-9]+\/[A-Za-z0-9_-]+$/.test(webhook)) {
     throw new ForwardingFailure_('configuration', 'INVALID_DISCORD_WEBHOOK_URL');
   }
 
@@ -196,7 +203,8 @@ function readConfig_(values) {
   if (!pendingLabel || !sentLabel || pendingLabel === sentLabel) {
     throw new ForwardingFailure_('configuration', 'INVALID_LABEL_NAMES');
   }
-  return { webhook, mentionUserId, senders: new Set(senders), startAt, pendingLabel, sentLabel };
+  const endpoint = relayUrl ? relayUrl.replace(/\/$/, '') : webhook;
+  return { endpoint, relayToken, mentionUserId, senders: new Set(senders), startAt, pendingLabel, sentLabel };
 }
 
 function resolveLabels_(config) {
@@ -293,26 +301,30 @@ function forwardMessage_(id, config, labels, discord) {
   }
 }
 
-function discordBlockKey_(webhook) {
-  const endpoint = webhook.replace(/\/api\/v[0-9]+\//, '/api/');
-  const digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, endpoint);
+function discordBlockKey_(endpoint) {
+  const normalized = endpoint.replace(/\/api\/v[0-9]+\//, '/api/');
+  const digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, normalized);
   const key = Array.from(digest, byte => (byte & 0xff).toString(16).padStart(2, '0')).join('');
   return `DISCORD_WEBHOOK_BLOCK_${key}`;
 }
 
-function postDiscord_({ webhook, mentionUserId }, content, discord) {
+function postDiscord_({ endpoint, relayToken, mentionUserId }, content, discord) {
   const allowedMentions = { parse: [] };
   if (mentionUserId) {
     allowedMentions.users = [mentionUserId];
   }
-  discord.postAttempts++;
-  const response = UrlFetchApp.fetch(`${webhook}?wait=true`, {
+  const request = {
     method: 'post',
     contentType: 'application/json',
     payload: JSON.stringify({ content, allowed_mentions: allowedMentions, flags: 4 }),
     followRedirects: false,
     muteHttpExceptions: true,
-  });
+  };
+  if (relayToken) {
+    request.headers = { Authorization: `Bearer ${relayToken}` };
+  }
+  discord.postAttempts++;
+  const response = UrlFetchApp.fetch(relayToken ? endpoint : `${endpoint}?wait=true`, request);
   const status = response.getResponseCode();
   if (status === 429) {
     const rateLimit = discordRateLimit_(response, status);
@@ -326,7 +338,10 @@ function postDiscord_({ webhook, mentionUserId }, content, discord) {
     } catch (_) {
       throw new ForwardingFailure_('discord', 'WEBHOOK_BLOCK_STATE_FAILED', status, true);
     }
-    throw new ForwardingFailure_('discord', 'WEBHOOK_BLOCKED', status, true);
+    const relayAuthRejected = relayToken && status === 401 &&
+      discordResponseHeaders_(response)['x-gmail-notifier-relay-error'] === 'auth';
+    const code = relayAuthRejected ? 'RELAY_AUTH_REJECTED' : 'WEBHOOK_BLOCKED';
+    throw new ForwardingFailure_('discord', code, status, true);
   }
   if (status !== 200) {
     throw new ForwardingFailure_('discord', 'POST_NOT_CONFIRMED', status, status !== 400);
@@ -347,14 +362,17 @@ function postDiscord_({ webhook, mentionUserId }, content, discord) {
   }
 }
 
-function discordRateLimit_(response, status) {
-  let headers = {};
+function discordResponseHeaders_(response) {
   try {
-    headers = Object.fromEntries(Object.entries(response.getHeaders()).map(([name, value]) =>
+    return Object.fromEntries(Object.entries(response.getHeaders()).map(([name, value]) =>
       [name.toLowerCase(), value]));
   } catch (_) {
-    // ヘッダーを取得できない429でも、保守的な待機へ進む。
+    return {};
   }
+}
+
+function discordRateLimit_(response, status) {
+  const headers = discordResponseHeaders_(response);
   const remaining = discordNumber_(headers['x-ratelimit-remaining']);
   if (status === 200 && remaining !== 0) {
     return null;
