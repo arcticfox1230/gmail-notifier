@@ -224,6 +224,22 @@ npx --yes --package=@google/clasp@3.4.1 -- clasp --user gmail-notifier-test push
 投稿結果に不一致があれば、Discord の投稿と Gmail のラベルを照合してから再実行を判断する。 [問題発生時の実行ログ](../configuration.md#問題発生時の実行ログ)
 
 
+## Worker の Datadog ログの試験
+
+検証したコミットの `relay/worker.mjs` を試験 Worker に反映する。Worker の **Settings → Runtime variables and secrets** に `DD_API_KEY` を **Secret**、`APP_VERSION` を短縮コミット ID の通常変数として登録する。`DD_ENV` は未設定または `test` とする。Workers Logs ではカスタムログの保存を有効にし、Invocation Logs を無効にする。 [Datadog の設定](../configuration.md#worker-の-datadog-ログ設定)
+
+下記のコマンドの URL を試験 Worker のルート URL に置き換えて1回実行し、HTTP `405` を確認する。
+
+```sh
+curl -sS -o /dev/null -w 'HTTP %{http_code}\n' 'https://試験Workerのホスト名/'
+```
+
+Datadog の Logs で `service:gmail-notifier-relay env:test` に `version` と実行時刻を加えて絞る。メソッド `GET`、HTTP `405`、`error.kind` が `method` のログが1件あり、Discord の投稿が増えなければ到達確認は合格。
+
+中継を設定済みの試験 GAS で定期トリガーを外し、架空メール1通を「送信待ち」にする。現在の中継トークンを復元できることを確認し、GAS の `DISCORD_RELAY_TOKEN` を `openssl rand -hex 32` で生成した別の値に一時変更して `forwardPendingMail` を1回実行する。Datadog で `401`・`warn`・`auth` が1件あり、Discord の投稿は0件でメールが「送信待ち」のままなら合格。
+
+正しい中継トークンを戻し、`resumeDiscordWebhook` の `unblocked` を確認してから `forwardPendingMail` を1回実行する。Datadog に `200`・`info`・`posted` が1件あり、Discord の投稿が1件で Gmail が「送信済み」になれば合格。両方のログにメール内容や認証情報が含まれていないことを確認する。Datadog に届かない場合は Cloudflare の Workers Logs で `datadog_log_delivery` を確認する。 [Datadog の Logs API](https://docs.datadoghq.com/api/latest/logs/)
+
 ## 結果の共有と中断
 
 共有するのは試験識別子、対象コミット、実行時刻（日本時間）、T1〜T4 各項目の投稿件数・ラベルの確認結果・判定。失敗時は GAS の定型コードと、表示された場合は HTTP 状態を添える。Webhook URL、元メール、投稿本文、プロパティ一覧、実行ログ全体は共有しない。

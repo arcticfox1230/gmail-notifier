@@ -25,6 +25,12 @@ Gmail フィルタが付けるラベルと差出人条件を、`PENDING_LABEL` �
 
 ユーザー ID は Discord の「ユーザー設定」→「詳細設定」で開発者モードを有効にした後、自分のユーザーを右クリックして「ユーザー ID をコピー」で取得する。設定が空の場合はメンションなしで投稿し、不正な形式の場合は `INVALID_DISCORD_MENTION_USER_ID` で処理を止める。受け取る通知の種類は Discord と端末の通知設定に従う。 [Discord のユーザー ID の取得](https://support.discord.com/hc/en-us/articles/206346498-Where-can-I-find-my-User-Server-Message-ID) · [Discord のメンション許可設定](https://docs.discord.com/developers/resources/message#allowed-mentions-object)
 
+## Worker の Datadog ログ設定
+
+Worker の **Settings → Runtime variables and secrets** に、`DD_API_KEY` を **Secret** で登録すると Datadog US1 へログを送る。`DD_ENV` は通常変数で、試験は未設定または `test`、本番は `prod` を登録する。通常変数 `APP_VERSION` に反映した短縮コミット ID を入力する。`APP_VERSION` が空か小文字16進数7〜40桁の形式外の場合、ログの `version` を省略する。Datadog では `service:gmail-notifier-relay` と `env`、`version` で対象を絞り込む。 [Datadog の Logs API](https://docs.datadoghq.com/api/latest/logs/) · [Worker の Secrets](https://developers.cloudflare.com/workers/configuration/secrets/)
+
+Datadog への送信に失敗した場合、Cloudflare の Workers Logs で `datadog_log_delivery` を確認する。試験 Worker ではカスタムログの保存を有効にし、リクエスト情報を含む Invocation Logs を無効にする。`relay/wrangler.toml` では `observability.logs` にこの設定を置く。 [ログ項目](mvp-plan.md#障害調査用ログの設計) · [Cloudflare Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/)
+
 ## 転送処理の判断と状態
 
 - 「送信待ち」の一覧は、Gmail API の `after:` に `START_AT` の1秒前を Unix 時刻の秒で渡して絞り込む。開始日時の境界に近い候補は、取得後の受信日時で判定する。検索の下限が Unix エポック以前の場合はラベルで一覧を取得する。 [Gmail API の日時検索](https://developers.google.com/workspace/gmail/api/guides/filtering)

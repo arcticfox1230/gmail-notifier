@@ -208,3 +208,43 @@ Engineering Governance の適用版は[作業ルール](../AGENTS.md#目的と�
 - 本人報告の Discord 表示では、日本語の返信元表示自体が `>` で始まり、スラッシュ区切りの日時とアドレスに「のメール:」が続いていた。架空のプレーンテキストで同じ構造を再現すると、従来版は引用を保持した。
 - 引用ブロックの先頭にあるこの形式を、日時と送信元アドレスを使って判定する。通常本文の区切り線、引用後の追記、すでに引用が始まっている場合は保持する。`node --test tests/forwarding.test.cjs` は34件合格、文書検査は指摘0件。報告時の投稿の MIME 形式と修正版の試験 GAS での結果は未確認。
 - `254a3d5` との差分を対象とする Claude CLI レビューは指摘1件・採用1件・却下0件。M6 に対象となる返信元表示は1行に収まる形式で、アドレスの山括弧は任意と明記した。
+
+### TASK-014 — 試験 Worker の Datadog ログ
+
+#### 初回実装の記録
+
+試験 Worker が返した HTTP ステータスを、メソッド、Worker URL のオリジン、環境タグとともに Datadog US1 へ送る。API キーは Worker の Secret `DD_API_KEY` から読み取る。ログ送信はバックグラウンドで行い、送信失敗時も中継の応答は維持する。 [Datadog の設定](configuration.md#worker-の-datadog-ログ設定)
+
+2026-12-19、ローカルで送信内容、キー未設定時の停止、送信失敗時の応答維持を確認した。Cloudflare の Workers ランタイムでも模擬送信先を使って `405`、`401`、`200` の応答を確認した。実際の Datadog での受信は本人の確認を待つ。 [Worker の Datadog ログの試験](runbooks/verify-forwarding.md#worker-の-datadog-ログの試験)
+
+#### 障害調査用ログの設計
+
+対象は試験 Worker 1系統。Worker が応答を確定した時点で1リクエスト分の結果を1件にまとめ、`ctx.waitUntil()` で Datadog への送信を1回試みる。捕捉した例外も同じ1件に含める。試験では成功も記録し、通常時・障害時・復旧後を同じ項目で比較できるようにする。 [Cloudflare の `waitUntil()`](https://developers.cloudflare.com/workers/runtime-apis/context/#waituntil)
+
+| 調べる事象 | ログに記録する結果 |
+| --- | --- |
+| 正常投稿 | Discord の投稿 ID を検証できたことを示す定型の結果と `info` |
+| Worker の経路・メソッド・認証・入力の拒否 | Worker が返した HTTP ステータスと `route`、`method`、`auth`、`payload` の該当コード。レベルは `warn` |
+| Worker の設定不備・捕捉した想定外例外 | `config` または想定外例外を示す定型コード。レベルは `error` |
+| Discord 側の要求拒否・障害 | Worker が返した HTTP ステータスと上流の HTTP ステータスを別々に記録する。既存の中継コードに、取得できた Discord または Cloudflare のエラーコードを添える |
+| 上流との通信例外・投稿結果未確認 | `upstream_transport` または `upstream_receipt` と `error`。上流の HTTP ステータスは応答を受け取った場合に限る |
+| レート制限と残り枠の消費 | HTTP 429 は `warn`。取得できた待機秒数と制限の範囲を添える。投稿成功後に残り枠が0になった場合は、成功を記録したうえで残り枠と取得できた解除までの秒数を添える |
+| Datadog への送信失敗 | HTTP 拒否・通信例外・タイムアウトは Cloudflare 側の Worker ログに定型コードで記録する。取得できた HTTP ステータスだけを添え、中継の応答はそのまま返す。送信の再試行は試験の対象外 |
+
+共通項目は `status`、定型の `message`、`http.method`、`http.status_code`、`http.url_details.path`、`duration` とする。パスは `/` か固定値 `unmatched`。処理時間は応答確定までの観測値をナノ秒で記録し、CPU 時間は Cloudflare のメトリクスで確認する。取得できた場合は Cloudflare の Ray ID と拠点コードを添える。メール内容、メールと投稿の ID、接続元 IP、User-Agent、任意の URL パスやクエリ、認証情報、例外文やスタック、外部サービスの応答本文はログの項目に含めない。 [Datadog の標準属性](https://docs.datadoghq.com/standard-attributes/) · [Workers のタイマー](https://developers.cloudflare.com/workers/runtime-apis/performance/)
+
+`service:gmail-notifier-relay`、`ddsource:cloudflare-workers`、`tenant:home`、`team:home` はコードで固定する。`env` は Worker の通常変数 `DD_ENV` から設定し、試験の既定値は `test`、本番は `prod` を明示する。`version` には通常変数 `APP_VERSION` で反映した短縮コミット ID を渡す。`DD_API_KEY` は Worker の Secret に置く。 [Datadog の統合サービスタグ](https://docs.datadoghq.com/getting_started/tagging/unified_service_tagging/)
+
+GAS の定期実行の有無と待機、Gmail の取得やラベル更新、ntfy の通知失敗は GAS の実行履歴とログで確認する。Worker に到達しない要求や、応答を返す前に実行制限で終了した処理は Cloudflare のエラー情報を確認する。 [Cloudflare Workers のエラー](https://developers.cloudflare.com/workers/observability/errors/)
+
+ローカルでは表の各分類を模擬応答で通し、1リクエスト1件、発生箇所の判別、秘密情報の除外、Datadog 送信失敗時の応答維持を確認する。試験 Worker の実機確認は、架空メールの正常転送と認証拒否で行う。Datadog でそれぞれ1件ずつ検索でき、版と結果を識別できれば合格。上流の拒否・通信例外・429 は模擬応答で確認する。
+
+#### 障害調査用ログの実装と検証
+
+2026-12-19、設計を承認された作業差分で `node --test tests/forwarding.test.cjs tests/relay.test.mjs` は74件合格、失敗・スキップ0件。正常投稿と各拒否・障害・例外で1件を送信し、Datadog の HTTP 拒否・通信例外・タイムアウトで中継の応答が維持されることを模擬応答で確認した。
+
+TASK-014 だけのコミット対象では、同じコマンドで68件合格、失敗・スキップ0件。Datadog が使う診断データは Worker 内で保持し、TASK-013 で GAS に渡す追加ヘッダーは別の変更として扱う。
+
+ローカルの Workers ランタイムでも、互換日 `2025-09-01` と `2026-12-19` で正常投稿・認証拒否・メソッド拒否の各1件を確認した。従来の `redirect: "error"` は互換設定によって Datadog への最初のリクエストも失敗するため、`redirect: "manual"` で HTTP 3xx を送信失敗として扱う。模擬 Datadog の HTTP 307 を受けた場合も転送先へリダイレクトせず、GAS への HTTP 200 と Discord の投稿 ID を維持した。 [Cloudflare のリダイレクト互換設定](https://developers.cloudflare.com/workers/configuration/compatibility-flags/#reject-redirects-in-fetch)
+
+`python3 -B scripts/check_docs.py` は10文書・共通参照15件で指摘0件（終了コード0）。試験手順のタグ、認証拒否・正常投稿の合格条件、Datadog への送信失敗を確認する場所を実装と照合した。試験 Worker に反映した後の Datadog 受信は本人の確認を待つ。 [Worker の Datadog ログの試験](runbooks/verify-forwarding.md#worker-の-datadog-ログの試験)
