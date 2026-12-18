@@ -62,6 +62,37 @@ test('reject alternate paths, invalid payloads and unexpected webhook destinatio
   assert.equal(upstream.mock.callCount(), 0);
 });
 
+test('reject invalid explicit mention settings without posting or dropping the mention silently', async t => {
+  const upstream = t.mock.method(globalThis, 'fetch', async () => assert.fail('Unexpected Discord request'));
+  for (const allowedMentions of [null, [], { users: '123' }, { users: null }, { users: [123] },
+    { users: [' 123'] }, { users: ['18446744073709551616'] }, { users: ['123', '456'] }]) {
+    const response = await worker.fetch(request({ payload: {
+      content: '<@123> 架空の本文', allowed_mentions: allowedMentions,
+    } }), env);
+    assert.equal(response.status, 400);
+  }
+  assert.equal(upstream.mock.callCount(), 0);
+});
+
+test('preserve webhook block statuses only for Discord errors about the destination', async t => {
+  const responses = [
+    Response.json({ code: 50027, message: 'RAW_DISCORD_MESSAGE' }, { status: 401 }),
+    Response.json({ code: 50013 }, { status: 403 }),
+    Response.json({ code: 10015 }, { status: 404 }),
+    new Response('<html>RAW_EDGE_RESPONSE</html>', { status: 403 }),
+    Response.json({ code: 40333 }, { status: 403 }),
+    new Response(null, { status: 404 }),
+  ];
+  const upstream = t.mock.method(globalThis, 'fetch', async () => responses.shift());
+  for (const status of [401, 403, 404, 502, 502, 502]) {
+    const response = await worker.fetch(request(), env);
+    assert.equal(response.status, status);
+    assert.equal(await response.text(), '');
+    assert.equal(response.headers.get('X-Gmail-Notifier-Relay-Error'), null);
+  }
+  assert.equal(upstream.mock.callCount(), 6);
+});
+
 test('preserve a text 429 and Retry-After without forwarding its raw body or extra headers', async t => {
   const upstream = t.mock.method(globalThis, 'fetch', async () => new Response('RAW_UPSTREAM_TEXT', {
     status: 429,

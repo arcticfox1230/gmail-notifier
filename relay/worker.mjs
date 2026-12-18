@@ -3,6 +3,9 @@ import { timingSafeEqual } from 'node:crypto';
 
 const tokenPattern = /^[a-f0-9]{64}$/;
 const webhookPattern = /^https:\/\/discord\.com\/api\/(?:v[0-9]+\/)?webhooks\/[0-9]+\/[A-Za-z0-9_-]+$/;
+const webhookBlockStatuses = new Set([401, 403, 404]);
+// Discord codes for an unknown channel/webhook, missing access/permissions, or an invalid webhook token.
+const webhookBlockCodes = new Set([10003, 10015, 50001, 50013, 50027]);
 
 export default {
   async fetch(request, env) {
@@ -25,10 +28,22 @@ export default {
     if (typeof input?.content !== 'string' || !input.content.trim() || input.content.length > 2000) {
       return new Response(null, { status: 400 });
     }
+    const requestedMentions = input.allowed_mentions;
+    if (requestedMentions !== undefined &&
+        (!requestedMentions || typeof requestedMentions !== 'object' || Array.isArray(requestedMentions))) {
+      return new Response(null, { status: 400 });
+    }
+    const users = requestedMentions?.users;
+    if (users !== undefined && (!Array.isArray(users) || users.length > 1)) {
+      return new Response(null, { status: 400 });
+    }
     const mentions = { parse: [] };
-    const users = input.allowed_mentions?.users;
-    if (Array.isArray(users) && users.length === 1 && typeof users[0] === 'string' &&
-        /^[1-9]\d{0,19}$/.test(users[0]) && (users[0].length < 20 || users[0] <= '18446744073709551615')) {
+    if (users?.length) {
+      const [userId] = users;
+      if (typeof userId !== 'string' || !/^[1-9]\d{0,19}$/.test(userId) ||
+          (userId.length === 20 && userId > '18446744073709551615')) {
+        return new Response(null, { status: 400 });
+      }
       mentions.users = users;
     }
 
@@ -46,7 +61,15 @@ export default {
 
     const headers = rateLimitHeaders(discord.headers);
     if (discord.status === 429) return rateLimitedResponse(discord, headers);
-    if (discord.status !== 200) return new Response(null, { status: discord.status, headers });
+    if (discord.status !== 200) {
+      let status = discord.status;
+      if (webhookBlockStatuses.has(status)) {
+        const failure = await discord.json().catch(() => null);
+        // GAS persists these failures, so require a Discord code specific to the destination.
+        if (!webhookBlockCodes.has(failure?.code)) status = 502;
+      }
+      return new Response(null, { status, headers });
+    }
 
     const receipt = await discord.json().catch(() => null);
     if (typeof receipt?.id !== 'string' || !/^\d+$/.test(receipt.id)) return new Response(null, { status: 502 });
