@@ -5,7 +5,7 @@ const path = require('node:path');
 const { test } = require('node:test');
 const vm = require('node:vm');
 
-const scripts = ['Message.gs', 'Code.gs'].map(name => fs.readFileSync(path.join(__dirname, '..', 'src', name), 'utf8'));
+const scripts = ['Message.gs', 'Notification.gs', 'Code.gs'].map(name => fs.readFileSync(path.join(__dirname, '..', 'src', name), 'utf8'));
 const allowedSender = 'notice@example.test';
 const pending = 'Label_waiting';
 const sent = 'Label_done';
@@ -15,6 +15,8 @@ const mockWebhook = ['https://discord.com', 'api', 'webhooks', '0', 'TEST_PLACEH
 const mockRelay = 'https://gmail-notifier-relay-test.example.workers.dev';
 const relayToken = 'a'.repeat(64);
 const relayProperties = { DISCORD_RELAY_URL: `${mockRelay}/`, DISCORD_RELAY_TOKEN: relayToken };
+const mockNtfy = 'https://ntfy.example.test/relay-trial';
+const ntfyProperties = { NTFY_TOPIC_URL: mockNtfy, NTFY_ACCESS_TOKEN: 'tk_TEST_NOTIFICATION' };
 
 function textPart(text, mimeType = 'text/plain', extra = {}) {
   return { mimeType, body: { data: Buffer.from(text).toString('base64url') }, ...extra };
@@ -64,6 +66,7 @@ function harness(messages, options = {}) {
   };
   const statuses = [...(options.statuses || [])];
   const responses = [...(options.responses || [])];
+  const ntfyStatuses = [...(options.ntfyStatuses || [])];
   let now = runTime;
   const lock = { tryLock: () => !options.busy, releaseLock: () => calls.push({ action: 'release' }) };
   const context = vm.createContext({
@@ -115,11 +118,19 @@ function harness(messages, options = {}) {
       },
     } },
     UrlFetchApp: { fetch: (url, request) => {
+      if (url === mockNtfy) {
+        const reservedUntil = JSON.parse(properties.NTFY_FORWARDING_NOTICE).nextAttemptAt;
+        calls.push({ action: 'ntfy', request, reservedUntil });
+        const status = ntfyStatuses.shift() ?? 200;
+        if (status === 'throw') throw new Error('RAW_NTFY_FAILURE');
+        return { getResponseCode: () => status };
+      }
       calls.push({
         action: 'post', url, request: JSON.parse(request.payload),
         redirects: request.followRedirects, authorization: request.headers?.Authorization,
       });
       const response = responses.shift() || {};
+      if (response.throw) throw new Error('RAW_FETCH_FAILURE');
       return {
         getResponseCode: () => response.status ?? statuses.shift() ?? 200,
         getContentText: () => response.body ?? options.receipt ?? '{"id":"123"}',
@@ -130,10 +141,13 @@ function harness(messages, options = {}) {
       DigestAlgorithm: { SHA_256: 'sha256' },
       computeDigest: (algorithm, input) => Array.from(createHash(algorithm).update(input).digest()),
       base64Decode: options.decodeBody || (value => Buffer.from(value, 'base64')),
-      newBlob: bytes => ({ getDataAsString: () => Buffer.from(bytes).toString('utf8') }),
+      newBlob: bytes => ({
+        getDataAsString: () => Buffer.from(bytes).toString('utf8'),
+        getBytes: () => Array.from(Buffer.from(bytes)),
+      }),
       formatDate: (_, timezone) => {
         assert.equal(timezone, 'Asia/Tokyo');
-        return '2026-12-15 10:00:00 JST';
+        return '2026-12-15 10:00:00';
       },
     },
   });
@@ -561,22 +575,29 @@ test('reject a partial or invalid relay configuration before accessing Gmail or 
 
 test('retain pending labels on relay authentication failure and resume only after manual recovery', () => {
   const messages = { one: mail('架空の本文') };
-  const fixture = harness(messages, { properties: relayProperties, responses: [
+  const fixture = harness(messages, { properties: { ...relayProperties, ...ntfyProperties }, responses: [
     { status: 401, headers: { 'X-Gmail-Notifier-Relay-Error': 'auth' }, body: '' },
     { status: 200 },
   ] });
+  const notices = () => fixture.calls.filter(call => call.action === 'ntfy');
   assert.throws(fixture.run, /FORWARDING_INCOMPLETE/);
-  assert.equal(fixture.logs[0].failures[0].code, 'RELAY_AUTH_REJECTED');
-  assert.equal(fixture.logs[0].confirmedPosts, 0);
+  const failure = fixture.logs.find(entry => entry.event === 'forwarding');
+  assert.equal(failure.failures[0].code, 'RELAY_AUTH_REJECTED');
+  assert.equal(failure.confirmedPosts, 0);
+  assert.match(notices()[0].request.payload, /GAS RELAY_AUTH_REJECTED\nエラーコード Worker auth\nHTTP ステータス 401/);
+  assert.match(notices()[0].request.payload, /再開予定 .*resumeDiscordWebhook.*手動解除/);
   assert.deepEqual(messages.one.labelIds, [pending]);
   fixture.run();
   assert.equal(fixture.logs.at(-1).status, 'webhook_blocked');
+  assert.equal(notices().length, 1);
   assert.deepEqual(fixture.calls.filter(call => call.action === 'post').map(call => call.url), [mockRelay]);
   fixture.properties.DISCORD_RELAY_TOKEN = 'b'.repeat(64);
   fixture.resume();
   assert.equal(fixture.logs.at(-1).status, 'unblocked');
   fixture.run();
   assert.deepEqual(messages.one.labelIds, [sent]);
+  assert.equal(notices().length, 1);
+  assert.equal(fixture.properties.NTFY_FORWARDING_NOTICE, undefined);
 });
 
 test('save a relayed 429 deadline, avoid all posts before it, then retry the same route', () => {
@@ -600,6 +621,234 @@ test('save a relayed 429 deadline, avoid all posts before it, then retry the sam
   assert.equal(fixture.logs.at(-1).confirmedPosts, 1);
   assert.deepEqual(messages.one.labelIds, [sent]);
   assert.deepEqual(fixture.calls.filter(call => call.action === 'post').map(call => call.url), [mockRelay, mockRelay]);
+});
+
+test('notify once per run with the GAS, Worker and upstream codes and no mail or credentials', () => {
+  const messages = { one: mail('PRIVATE_EMAIL_BODY'), two: mail('PRIVATE_EMAIL_BODY') };
+  const fixture = harness(messages, { properties: { ...relayProperties, ...ntfyProperties }, responses: [
+    { status: 400, headers: { 'X-Gmail-Notifier-Relay-Error': 'payload' }, body: 'RAW_RESPONSE' },
+    { status: 400, headers: { 'X-Gmail-Notifier-Relay-Error': 'upstream_http', 'X-Gmail-Notifier-Discord-Code': '50035' } },
+  ] });
+  assert.throws(fixture.run, /FORWARDING_INCOMPLETE/);
+  const [{ request }] = fixture.calls.filter(call => call.action === 'ntfy');
+  assert.equal(fixture.calls.filter(call => call.action === 'ntfy').length, 1);
+  assert.equal(request.followRedirects, false);
+  assert.equal(request.headers.Authorization, `Bearer ${ntfyProperties.NTFY_ACCESS_TOKEN}`);
+  assert.match(request.payload, /エラーコード GAS POST_NOT_CONFIRMED/);
+  assert.match(request.payload, /エラーコード Worker payload/);
+  assert.match(request.payload, /エラーコード Discord 50035/);
+  assert.match(request.payload, /HTTP ステータス 400/);
+  assert.doesNotMatch(request.payload, /PRIVATE_EMAIL_BODY|RAW_RESPONSE|example\.test|TEST_NOTIFICATION|a{64}/);
+  assert.deepEqual(messages.one.labelIds, [pending]);
+  assert.deepEqual(messages.two.labelIds, [pending]);
+});
+
+test('report configuration and Gmail listing failures with unknown counts', () => {
+  const invalid = harness({}, { properties: { ...ntfyProperties, DISCORD_RELAY_URL: mockRelay } });
+  assert.throws(invalid.run, /INVALID_DISCORD_RELAY_CONFIG/);
+  assert.match(invalid.calls.find(call => call.action === 'ntfy').request.payload,
+    /対象件数不明\nエラーコード GAS INVALID_DISCORD_RELAY_CONFIG/);
+  assert.equal(invalid.calls.some(call => call.action === 'post'), false);
+
+  const gmail = harness({}, { properties: { ...relayProperties, ...ntfyProperties }, listMessages: () => {
+    throw new Error('RAW_GMAIL_FAILURE');
+  } });
+  assert.throws(gmail.run, /MESSAGE_LIST_FAILED/);
+  const { payload } = gmail.calls.find(call => call.action === 'ntfy').request;
+  assert.match(payload, /対象件数不明\nエラーコード GAS MESSAGE_LIST_FAILED/);
+  assert.doesNotMatch(payload, /RAW_GMAIL_FAILURE/);
+});
+
+test('preserve Cloudflare diagnostic codes and distinguish a fetch exception without an HTTP response', () => {
+  const properties = { ...relayProperties, ...ntfyProperties };
+  const network = harness({ one: mail('対象') }, { properties, responses: [{ throw: true }] });
+  assert.throws(network.run, /FORWARDING_INCOMPLETE/);
+  const notice = network.calls.find(call => call.action === 'ntfy').request.payload;
+  assert.match(notice, /投稿結果未確認.*GAS→Worker/);
+  assert.match(notice, /GAS OPERATION_FAILED/);
+  assert.doesNotMatch(notice, /HTTP ステータス|RAW_FETCH_FAILURE/);
+
+  const cloudflare = harness({ one: mail('対象') }, { properties, responses: [{
+    status: 500, headers: { 'CF-Error-Type': '1101', 'CF-Error-Origin': 'worker' },
+    body: 'RAW_CLOUDFLARE_BODY',
+  }] });
+  assert.throws(cloudflare.run, /FORWARDING_INCOMPLETE/);
+  assert.match(cloudflare.calls.find(call => call.action === 'ntfy').request.payload,
+    /エラーコード Cloudflare 1101\nHTTP ステータス 500/);
+});
+
+test('report a Worker internal error without assuming the Discord post failed', () => {
+  const fixture = harness({ one: mail('対象') }, { properties: { ...relayProperties, ...ntfyProperties }, responses: [
+    { status: 500, headers: { 'X-Gmail-Notifier-Relay-Error': 'internal_error' } },
+  ] });
+  assert.throws(fixture.run, /FORWARDING_INCOMPLETE/);
+  const { payload } = fixture.calls.find(call => call.action === 'ntfy').request;
+  assert.match(payload, /投稿結果未確認.*発生箇所 Worker/);
+  assert.match(payload, /エラーコード Worker internal_error/);
+  assert.match(payload, /投稿済みの可能性/);
+});
+
+test('report an upstream rejection as a failed transfer even when the relay changed its HTTP status', () => {
+  for (const [httpStatus, workerCode] of [[502, 'upstream_rejection'], [413, 'upstream_http']]) {
+    const fixture = harness({ one: mail('対象') }, { properties: { ...relayProperties, ...ntfyProperties }, responses: [
+      { status: httpStatus, headers: { 'X-Gmail-Notifier-Relay-Error': workerCode } },
+    ] });
+    assert.throws(fixture.run, /FORWARDING_INCOMPLETE/);
+    const { payload } = fixture.calls.find(call => call.action === 'ntfy').request;
+    assert.match(payload, /転送失敗.*Discord 側/);
+    assert.doesNotMatch(payload, /投稿結果未確認|投稿済みの可能性/);
+  }
+});
+
+test('notify a new authentication failure during a previous failure’s cooldown', () => {
+  const fixture = harness({ one: mail('対象') }, { properties: { ...relayProperties, ...ntfyProperties }, responses: [
+    { status: 400, headers: { 'X-Gmail-Notifier-Relay-Error': 'payload' } },
+    { status: 401, headers: { 'X-Gmail-Notifier-Relay-Error': 'auth' } },
+  ] });
+  const notices = () => fixture.calls.filter(call => call.action === 'ntfy');
+  assert.throws(fixture.run, /FORWARDING_INCOMPLETE/);
+  assert.match(notices()[0].request.payload, /Worker payload/);
+  assert.throws(fixture.run, /FORWARDING_INCOMPLETE/);
+  assert.equal(notices().length, 2);
+  assert.match(notices()[1].request.payload, /Worker auth/);
+  fixture.run();
+  assert.equal(notices().length, 2);
+});
+
+test('bound the UTF-8 notification size without removing failure codes from the GAS log', () => {
+  const responses = Array.from({ length: 70 }, (_, index) => ({
+    status: 400, headers: { 'X-Gmail-Notifier-Relay-Error': 'upstream_http', 'X-Gmail-Notifier-Discord-Code': String(50000 + index) },
+  }));
+  responses.push({ status: 429, headers: { 'Retry-After': '120', 'X-Gmail-Notifier-Relay-Error': 'upstream_rate_limit' } });
+  const messages = Object.fromEntries(responses.map((_, index) => [String(index), mail('架空の本文')]));
+  const fixture = harness(messages, { properties: { ...relayProperties, ...ntfyProperties }, responses });
+  assert.throws(fixture.run, /FORWARDING_INCOMPLETE/);
+  const notices = fixture.calls.filter(call => call.action === 'ntfy');
+  assert.equal(notices.length, 1);
+  const { payload } = notices[0].request;
+  assert.ok(Buffer.byteLength(payload, 'utf8') <= 4096);
+  assert.match(payload, /GAS の実行ログ/);
+  assert.match(payload, /Discord 50000/);
+  assert.match(payload, /転送保留/);
+  assert.match(payload, /再開可能時刻/);
+  assert.equal(fixture.logs.find(log => log.event === 'forwarding').failures.length, responses.length);
+});
+
+test('repeat a saved 429 notice after an hour without posting again or clearing a wait', () => {
+  const messages = { one: mail('対象') };
+  const fixture = harness(messages, { properties: { ...relayProperties, ...ntfyProperties }, responses: [
+    { status: 429, headers: {
+      'Retry-After': '7200', 'X-Gmail-Notifier-Relay-Error': 'upstream_rate_limit', 'X-Gmail-Notifier-Discord-Code': '20028',
+    }, body: '{}' },
+    { status: 200 },
+  ] });
+  const notices = () => fixture.calls.filter(call => call.action === 'ntfy');
+  assert.throws(fixture.run, /FORWARDING_INCOMPLETE/);
+  assert.match(notices()[0].request.payload, /転送保留/);
+  assert.match(notices()[0].request.payload, /Discord 20028/);
+  assert.match(notices()[0].request.payload, /再開可能時刻/);
+  fixture.advanceTime(3_599_999);
+  fixture.run();
+  assert.equal(notices().length, 1);
+  fixture.advanceTime(1);
+  fixture.run();
+  assert.equal(notices().length, 2);
+  assert.equal(fixture.calls.filter(call => call.action === 'post').length, 1);
+  assert.deepEqual(messages.one.labelIds, [pending]);
+  fixture.advanceTime(3_600_000);
+  fixture.run();
+  assert.deepEqual(messages.one.labelIds, [sent]);
+  assert.equal(fixture.properties.NTFY_FORWARDING_NOTICE, undefined);
+});
+
+test('do not repeat a 429 notice during a later wait caused by a confirmed post', () => {
+  const fixture = harness({ one: mail('対象1'), two: mail('対象2') }, {
+    properties: { ...relayProperties, ...ntfyProperties },
+    responses: [
+      { status: 429, headers: { 'Retry-After': '1' } },
+      { status: 200, headers: { 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset-After': '7200' } },
+    ],
+  });
+  assert.throws(fixture.run, /FORWARDING_INCOMPLETE/);
+  fixture.advanceTime(1000);
+  fixture.run();
+  assert.equal(fixture.logs.at(-1).status, 'discord_bucket_exhausted');
+  fixture.advanceTime(3_600_000);
+  fixture.run();
+  assert.equal(fixture.logs.at(-1).waitReason, 'bucket_exhausted');
+  assert.equal(fixture.calls.filter(call => call.action === 'ntfy').length, 1);
+});
+
+test('retain an unresolved notice when another mail succeeds and retry ntfy after 15 minutes', () => {
+  const messages = { one: mail('対象1'), two: mail('対象2') };
+  const fixture = harness(messages, { properties: { ...relayProperties, ...ntfyProperties },
+    responses: [{ status: 400 }, { status: 200 }, ...Array.from({ length: 3 }, () => ({ status: 400 }))],
+    ntfyStatuses: ['throw', 200],
+  });
+  const notices = () => fixture.calls.filter(call => call.action === 'ntfy');
+  assert.throws(fixture.run, /FORWARDING_INCOMPLETE/);
+  assert.deepEqual(messages.one.labelIds, [pending]);
+  assert.deepEqual(messages.two.labelIds, [sent]);
+  assert.equal(notices().length, 1);
+  assert.equal(notices()[0].reservedUntil, runTime + 900_000);
+  assert.equal(notices()[0].request.timeoutSeconds, 5);
+  assert.equal(fixture.logs[0].code, 'NTFY_POST_FAILED');
+  assert.doesNotMatch(JSON.stringify(fixture.logs), /RAW_NTFY_FAILURE|TEST_NOTIFICATION/);
+  fixture.advanceTime(899_999);
+  assert.throws(fixture.run, /FORWARDING_INCOMPLETE/);
+  assert.equal(notices().length, 1);
+  fixture.advanceTime(1);
+  assert.throws(fixture.run, /FORWARDING_INCOMPLETE/);
+  assert.equal(notices().length, 2);
+  assert.throws(fixture.run, /FORWARDING_INCOMPLETE/);
+  assert.equal(notices().length, 2);
+});
+
+test('respect the ntfy retry interval even when the forwarding error changes', () => {
+  const fixture = harness({ one: mail('対象') }, {
+    properties: { ...relayProperties, ...ntfyProperties },
+    responses: [
+      { status: 400, headers: { 'X-Gmail-Notifier-Relay-Error': 'payload' } },
+      { status: 401, headers: { 'X-Gmail-Notifier-Relay-Error': 'auth' } },
+    ],
+    ntfyStatuses: ['throw', 200],
+  });
+  const notices = () => fixture.calls.filter(call => call.action === 'ntfy');
+  assert.throws(fixture.run, /FORWARDING_INCOMPLETE/);
+  assert.throws(fixture.run, /FORWARDING_INCOMPLETE/);
+  assert.equal(notices().length, 1);
+  fixture.advanceTime(900_000);
+  fixture.run();
+  assert.equal(notices().length, 2);
+  assert.match(notices()[1].request.payload, /Worker auth/);
+});
+
+test('recover from an invalid saved notification state and report the current failure', () => {
+  for (const state of ['{broken', 'null', '{"activeKinds":{"invalid":true}}', '{"deliveryPending":"false"}']) {
+    const fixture = harness({ one: mail('対象') }, {
+      properties: { ...relayProperties, ...ntfyProperties, NTFY_FORWARDING_NOTICE: state },
+      responses: [{ status: 401, headers: { 'X-Gmail-Notifier-Relay-Error': 'auth' } }],
+    });
+    assert.throws(fixture.run, /FORWARDING_INCOMPLETE/);
+    assert.equal(fixture.logs[0].code, 'NTFY_NOTICE_STATE_INVALID');
+    const notices = fixture.calls.filter(call => call.action === 'ntfy');
+    assert.equal(notices.length, 1);
+    assert.match(notices[0].request.payload, /Worker auth/);
+    assert.equal(JSON.parse(fixture.properties.NTFY_FORWARDING_NOTICE).waitStatus, 'webhook_blocked');
+  }
+});
+
+test('leave inspection, direct sends and confirmed posts with only a label failure outside ntfy', () => {
+  const inspect = harness({ one: mail('対象') }, { properties: { ...relayProperties, ...ntfyProperties } });
+  inspect.inspect();
+  inspect.run();
+  const direct = harness({ one: mail('対象') }, { properties: ntfyProperties, responses: [{ status: 502 }] });
+  assert.throws(direct.run, /FORWARDING_INCOMPLETE/);
+  const labels = harness({ one: mail('対象') }, {
+    properties: { ...relayProperties, ...ntfyProperties }, failLabelUpdate: true,
+  });
+  assert.throws(labels.run, /FORWARDING_INCOMPLETE/);
+  for (const fixture of [inspect, direct, labels]) assert.equal(fixture.calls.some(call => call.action === 'ntfy'), false);
 });
 
 test('use an unknown rate limit scope and the normal fallback for unusable headers', () => {

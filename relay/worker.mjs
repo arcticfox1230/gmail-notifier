@@ -5,6 +5,8 @@ const webhookBlockStatuses = new Set([401, 403, 404]);
 const webhookBlockCodes = new Set([10003, 10015, 50001, 50013, 50027]);
 const tokenEncoder = new TextEncoder();
 const relayErrorHeader = 'X-Gmail-Notifier-Relay-Error';
+const discordCodeHeader = 'X-Gmail-Notifier-Discord-Code';
+const cloudflareCodeHeader = 'X-Gmail-Notifier-Cloudflare-Code';
 const loggedMethods = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'CONNECT', 'TRACE']);
 
 /** @typedef {{status_code?: number, retry_after_seconds?: number, scope?: string, discord_code?: string, cloudflare_code?: string}} UpstreamResult */
@@ -26,6 +28,9 @@ export default {
     } catch (_) {
       response = relayError(result, 500, 'internal_error');
     }
+    if (result.reason) response.headers.set(relayErrorHeader, result.reason);
+    if (result.upstream.discord_code) response.headers.set(discordCodeHeader, result.upstream.discord_code);
+    if (result.upstream.cloudflare_code) response.headers.set(cloudflareCodeHeader, result.upstream.cloudflare_code);
     if (env.DD_API_KEY) {
       const duration = Math.round((performance.now() - started) * 1e6);
       ctx.waitUntil(sendDatadogLog(request, response, matchesRoute, result, duration, env));

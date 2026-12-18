@@ -2,7 +2,7 @@
 
 ## GAS プロジェクト
 
-`src/Code.gs` と `src/Message.gs` を同じ GAS プロジェクトのスクリプトに置き、`src/appsscript.json` のマニフェストを使う。マニフェストは Gmail 拡張サービスを有効にし、メールの読取り・ラベル更新に `gmail.modify`、Discord への HTTP リクエストに `script.external_request` を指定する。メール単位でラベルを照合・更新できるため、Gmail 拡張サービスを採用した。 [Gmail 拡張サービス](https://developers.google.com/apps-script/advanced/gmail) · [Gmail API のメッセージ単位のラベル変更](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/modify) · [URL Fetch の権限](https://developers.google.com/apps-script/reference/url-fetch/url-fetch-app)
+反映するコミットの `src/` にあるスクリプトを同じ GAS プロジェクトに置き、`src/appsscript.json` のマニフェストを使う。TASK-013 を含む版のスクリプトは `Code.gs`、`Message.gs`、`Notification.gs`。マニフェストは Gmail 拡張サービスを有効にし、メールの読取り・ラベル更新に `gmail.modify`、外部サービスへの HTTP リクエストに `script.external_request` を指定する。 [Gmail 拡張サービス](https://developers.google.com/apps-script/advanced/gmail) · [Gmail API のメッセージ単位のラベル変更](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/modify) · [URL Fetch の権限](https://developers.google.com/apps-script/reference/url-fetch/url-fetch-app)
 
 手動実行の関数と15分間隔の時間主導型トリガーには、同じ `forwardPendingMail` を指定する。トリガーの設定は試験環境と本番環境でそれぞれ行う。 [GAS のインストール型トリガー](https://developers.google.com/apps-script/guides/triggers/installable)
 
@@ -14,7 +14,12 @@
 
 | 設定名 | 内容 | 例 |
 | --- | --- | --- |
-| `DISCORD_WEBHOOK_URL` | 指定先の Discord Webhook URL。`discord.com` の HTTPS を使用 | `https://discord.com/api/webhooks/<ID>/<TOKEN>` |
+| `DISCORD_WEBHOOK_URL` | 直接投稿時に必須。指定先の Discord Webhook URL。`discord.com` の HTTPS を使用 | `https://discord.com/api/webhooks/<ID>/<TOKEN>` |
+| `DISCORD_RELAY_URL` | 中継試験で使用する Worker の HTTPS URL。パス・クエリなしで登録 | `https://gmail-notifier-relay-test.<SUBDOMAIN>.workers.dev` |
+| `DISCORD_RELAY_TOKEN` | 中継試験で Worker と共有する認証トークン。`openssl rand -hex 32` で生成した小文字16進数64桁 | Worker の同名 Secret と同じ値 |
+| `NTFY_TOPIC_URL` | 中継試験で転送失敗を通知する非公開 ntfy トピックの HTTPS URL。サーバーのルートにトピック名を付ける | `https://ntfy.example.test/relay-trial` |
+| `NTFY_ACCESS_TOKEN` | 上記トピックに送信できる ntfy アクセストークン | 本人が試験 GAS へ直接入力 |
+| `NTFY_ENVIRONMENT` | 通知に表示する環境。任意で、未設定なら `test` | `test`、`main`、`general` |
 | `DISCORD_MENTION_USER_ID` | 任意。投稿の先頭でメンションする本人1人の Discord ユーザー ID。アカウント名やメンション記号を含めず、数字の ID を入力する | `123456789012345678`（架空値） |
 | `ALLOWED_SENDERS` | 対象とする送信元の許可リスト。複数のアドレスはカンマ区切りを使う | `notice@example.test` |
 | `START_AT` | 対象期間の開始日時。秒まで、タイムゾーンのオフセットか `Z` を付ける | `2026-12-15T09:00:00+09:00` |
@@ -22,6 +27,10 @@
 | `SENT_LABEL` | 「送信済み」として使う別の既存の Gmail カスタムラベル名 | `送信済み` |
 
 Gmail フィルタが付けるラベルと差出人条件を、`PENDING_LABEL` と `ALLOWED_SENDERS` に合わせる。M3 では試験専用のラベル・送信元・Webhook を用意し、受信側の Gmail と別のメールアカウントから架空メールを送る。作業権限と秘密情報の扱いは[作業ルール](../AGENTS.md#作業と権限)を参照する。 [GAS の Properties Service](https://developers.google.com/apps-script/guides/properties)
+
+中継試験では `DISCORD_RELAY_URL` と `DISCORD_RELAY_TOKEN` を両方設定し、Webhook URL は Worker の Secret `DISCORD_WEBHOOK_URL` に置く。片方のみの登録や形式不一致は `INVALID_DISCORD_RELAY_CONFIG` で停止する。中継設定がある場合の送信先は Worker のみ。両方を外すと `DISCORD_WEBHOOK_URL` への直接投稿に戻る。
+
+中継経路で `NTFY_TOPIC_URL` と `NTFY_ACCESS_TOKEN` を設定すると ntfy 通知を使う。両方とも未設定の場合は通知を無効にする。通知の再送時刻と障害情報は GAS が `NTFY_FORWARDING_NOTICE` に保存する。 [ntfy の認証](https://docs.ntfy.sh/publish/#authentication) · [ntfy 通知の試験](runbooks/verify-forwarding.md#ntfy-通知の試験)
 
 ユーザー ID は Discord の「ユーザー設定」→「詳細設定」で開発者モードを有効にした後、自分のユーザーを右クリックして「ユーザー ID をコピー」で取得する。設定が空の場合はメンションなしで投稿し、不正な形式の場合は `INVALID_DISCORD_MENTION_USER_ID` で処理を止める。受け取る通知の種類は Discord と端末の通知設定に従う。 [Discord のユーザー ID の取得](https://support.discord.com/hc/en-us/articles/206346498-Where-can-I-find-my-User-Server-Message-ID) · [Discord のメンション許可設定](https://docs.discord.com/developers/resources/message#allowed-mentions-object)
 

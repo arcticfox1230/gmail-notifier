@@ -208,13 +208,13 @@ tar -xf "gmail-notifier-${gnm_release}.tar"
 npx --yes --package=@google/clasp@3.4.1 -- clasp --user gmail-notifier-test show-file-status
 ```
 
-対象が `Code.gs`、`Message.gs`、`appsscript.json` の3ファイルと確認できたら反映する。
+対象が反映版の `src/` にあるファイルと一致したら反映する。TASK-013 を含む版は `Code.gs`、`Message.gs`、`Notification.gs`、`appsscript.json` の4ファイルで、それ以前の版は `Notification.gs` を除く3ファイル。
 
 ```sh
 npx --yes --package=@google/clasp@3.4.1 -- clasp --user gmail-notifier-test push
 ```
 
-`Pushed 3 files` と試験用 `Code.gs` の先頭行の短縮コミット ID を照合する。試験側の `PENDING_LABEL`、`SENT_LABEL`、`ALLOWED_SENDERS`、`START_AT` と試験用 Webhook を確認してから、次の順に実行する。 [Script Properties](../configuration.md#script-properties)
+`Pushed` のファイル数と試験用 `Code.gs` の先頭行の短縮コミット ID を照合する。試験側の `PENDING_LABEL`、`SENT_LABEL`、`ALLOWED_SENDERS`、`START_AT` と試験用 Webhook を確認してから、次の順に実行する。 [Script Properties](../configuration.md#script-properties)
 
 1. **TASK-008**。試験用「送信待ち」が0件のときに `forwardPendingMail` を1回実行する。`sent: 0`、`skipped: 0`、`failed: 0`、`postAttempts: 0` で正常終了し、投稿とラベル更新が0件なら合格とする。
 2. **T7 の返信**。試験受信用 Gmail から許可リストに登録した別の送信元へ、本文が `返信元だけの確認文` の架空メールを送る。送信元の Gmail で返信を開き、`今回の返信だけを表示` と追記して試験受信用 Gmail に返信する。元の引用は Gmail が作った状態で送る。
@@ -223,6 +223,23 @@ npx --yes --package=@google/clasp@3.4.1 -- clasp --user gmail-notifier-test push
 
 投稿結果に不一致があれば、Discord の投稿と Gmail のラベルを照合してから再実行を判断する。 [問題発生時の実行ログ](../configuration.md#問題発生時の実行ログ)
 
+
+## ntfy 通知の試験
+
+試験 GAS の15分トリガーを外し、実行中の処理がないことを確認する。試験用の Worker、GAS、Discord と、本人が購読する非公開の ntfy トピックを使う。通常の中継が動作する設定を確認し、`NTFY_TOPIC_URL` と `NTFY_ACCESS_TOKEN` を試験 GAS の Script Properties に追加する。`NTFY_ENVIRONMENT` は未設定または `test` とする。 [Script Properties](../configuration.md#script-properties)
+
+1. 下記のコマンドで検証したコミットから `relay/worker.mjs` をコピーし、対象 Worker の **Edit code** で貼り付けて **Deploy** する。同じコミットの `src/` を試験 GAS へ反映し、`Pushed 4 files` と `Code.gs` の識別コメントを確認する。 [clasp でソースを反映](#t7-引用除外と-task-008-空一覧の確認)
+2. 架空メール1通だけを試験用「送信待ち」にし、`inspectPendingMail` の `prepared: 1`、`failed: 0` を確認する。正しい中継トークンを復元できる状態で、GAS の `DISCORD_RELAY_TOKEN` を `openssl rand -hex 32` で生成した別の値に一時変更し、`forwardPendingMail` を1回実行する。
+3. ntfy に1件届き、Discord 受信通知が届いていない可能性、`Worker auth`、`GAS RELAY_AUTH_REJECTED`、HTTP `401` が分かることを確認する。Discord の投稿は0件で、Gmail は「送信待ち」のまま。ntfy 本文にはメール内容やトークンを含まない。
+4. 直後に `forwardPendingMail` をもう1回実行し、`webhook_blocked` と `postAttempts: 0` を確認する。ntfy が増えなければ、同じ状態の通知抑制を確認できた。
+5. 試験 GAS の中継トークンを元に戻し、`resumeDiscordWebhook` を実行する。`unblocked` を確認してから `forwardPendingMail` を1回実行する。Discord に1件届き、`confirmedPosts: 1`、`sent: 1`、`failed: 0`、Gmail が「送信済み」なら復旧は合格。ntfy は増えない。 `502` などで結果不明の場合は再実行前に Discord と Gmail を照合する。
+
+Discord と Cloudflare の数値コード、60分後の再通知、ntfy 送信失敗後の15分間隔はローカルの模擬応答と時刻で検証する。
+
+```sh
+gnm_release='検証する短縮コミットID'
+git -C /Users/ykawamata/Development/gmail-notifier show "${gnm_release}:relay/worker.mjs" | pbcopy
+```
 
 ## Worker の Datadog ログの試験
 

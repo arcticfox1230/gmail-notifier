@@ -86,16 +86,24 @@ test('preserve webhook block statuses only for Discord errors about the destinat
     Response.json({ code: 50027, message: 'RAW_DISCORD_MESSAGE' }, { status: 401 }),
     Response.json({ code: 50013 }, { status: 403 }),
     Response.json({ code: 10015 }, { status: 404 }),
-    new Response('<html>RAW_EDGE_RESPONSE</html>', { status: 403 }),
+    new Response('<html>RAW_EDGE_RESPONSE</html>', {
+      status: 403, headers: { 'cf-error-type': '1010', 'cf-error-origin': 'edge' },
+    }),
     Response.json({ code: 40333 }, { status: 403 }),
     new Response(null, { status: 404 }),
   ];
   const upstream = t.mock.method(globalThis, 'fetch', async () => responses.shift());
-  for (const status of [401, 403, 404, 502, 502, 502]) {
+  for (const [status, reason, discordCode, cloudflareCode] of [
+    [401, 'upstream_http', '50027', null], [403, 'upstream_http', '50013', null],
+    [404, 'upstream_http', '10015', null], [502, 'upstream_rejection', null, '1010'],
+    [502, 'upstream_rejection', '40333', null], [502, 'upstream_rejection', null, null],
+  ]) {
     const response = await worker.fetch(request(), env);
     assert.equal(response.status, status);
     assert.equal(await response.text(), '');
-    assert.equal(response.headers.get('X-Gmail-Notifier-Relay-Error'), null);
+    assert.equal(response.headers.get('X-Gmail-Notifier-Relay-Error'), reason);
+    assert.equal(response.headers.get('X-Gmail-Notifier-Discord-Code'), discordCode);
+    assert.equal(response.headers.get('X-Gmail-Notifier-Cloudflare-Code'), cloudflareCode);
   }
   assert.equal(upstream.mock.callCount(), 6);
 });
@@ -116,13 +124,15 @@ test('preserve a text 429 and Retry-After without forwarding its raw body or ext
 
 test('preserve JSON retry_after without a Retry-After header', async t => {
   const upstream = t.mock.method(globalThis, 'fetch', async () => Response.json({
-    retry_after: 30.25, global: true, message: 'RAW_UPSTREAM_TEXT',
+    retry_after: 30.25, global: true, code: 20028, message: 'RAW_UPSTREAM_TEXT',
   }, { status: 429, headers: { 'X-RateLimit-Scope': 'global' } }));
   const response = await worker.fetch(request(), env);
   assert.equal(upstream.mock.callCount(), 1);
   assert.equal(response.status, 429);
   assert.equal(response.headers.get('Retry-After'), null);
   assert.equal(response.headers.get('X-RateLimit-Scope'), 'global');
+  assert.equal(response.headers.get('X-Gmail-Notifier-Relay-Error'), 'upstream_rate_limit');
+  assert.equal(response.headers.get('X-Gmail-Notifier-Discord-Code'), '20028');
   assert.deepEqual(await response.json(), { retry_after: 30.25, global: true });
 });
 

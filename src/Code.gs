@@ -7,13 +7,14 @@ const WEBHOOK_BLOCK_STATUSES_ = [401, 403, 404];
 const EXCLUDED_LABELS_ = ['DRAFT', 'SENT', 'SPAM', 'TRASH'];
 
 class ForwardingFailure_ extends Error {
-  constructor(stage, code, httpStatus = null, stop = false, rateLimit = null) {
+  constructor(stage, code, httpStatus = null, stop = false, rateLimit = null, relayError = null) {
     super(code);
     this.stage = stage;
     this.code = code;
     this.httpStatus = httpStatus;
     this.stop = stop;
     this.rateLimit = rateLimit;
+    this.relayError = relayError;
   }
 }
 
@@ -64,13 +65,19 @@ function runPendingMail_(inspectOnly) {
     return;
   }
 
+  let properties;
+  let values;
   let result;
   try {
-    result = forwardLocked_(inspectOnly);
+    properties = PropertiesService.getScriptProperties();
+    values = properties.getProperties();
+    result = forwardLocked_(inspectOnly, properties, values);
+    if (!inspectOnly) notifyForwardingSafely_(properties, values, result);
   } catch (error) {
     const failure = error instanceof ForwardingFailure_
       ? error
       : new ForwardingFailure_('setup', 'SETUP_FAILED');
+    if (!inspectOnly && values) notifyForwardingSafely_(properties, values, { failures: [failure] });
     console.error(JSON.stringify({
       event, stage: failure.stage, code: failure.code, elapsedMs: Date.now() - started,
     }));
@@ -88,11 +95,9 @@ function runPendingMail_(inspectOnly) {
   }
 }
 
-function forwardLocked_(inspectOnly) {
+function forwardLocked_(inspectOnly, properties, values) {
   const started = Date.now();
   const deadline = started + FORWARDING_LIMIT_MS_;
-  const properties = PropertiesService.getScriptProperties();
-  const values = properties.getProperties();
   const config = readConfig_(values);
   const successCount = inspectOnly ? 'prepared' : 'sent';
   if (started < config.startAt) {
@@ -136,12 +141,13 @@ function forwardLocked_(inspectOnly) {
       }
     } catch (error) {
       result.failed++;
-      const { stage, code, httpStatus, stop, rateLimit } = error;
-      const key = `${stage}/${code}/${httpStatus}`;
+      const { stage, code, httpStatus, stop, rateLimit, relayError } = error;
+      const key = `${stage}/${code}/${httpStatus}/${JSON.stringify(relayError)}`;
       const failure = failures.get(key) || { stage, code, httpStatus, count: 0 };
       if (rateLimit) {
         failure.rateLimit = rateLimit;
       }
+      if (relayError) failure.relayError = relayError;
       failure.count++;
       failures.set(key, failure);
       if (stop) {
@@ -324,27 +330,36 @@ function postDiscord_({ endpoint, relayToken, mentionUserId }, content, discord)
     request.headers = { Authorization: `Bearer ${relayToken}` };
   }
   discord.postAttempts++;
-  const response = UrlFetchApp.fetch(relayToken ? endpoint : `${endpoint}?wait=true`, request);
-  const status = response.getResponseCode();
+  let response;
+  let status;
+  try {
+    response = UrlFetchApp.fetch(relayToken ? endpoint : `${endpoint}?wait=true`, request);
+    status = response.getResponseCode();
+  } catch (_) {
+    const relayError = relayToken ? { origin: 'GAS→Worker' } : null;
+    throw new ForwardingFailure_('discord', 'OPERATION_FAILED', null, true, null, relayError);
+  }
+  const headers = relayToken && status !== 200 ? discordResponseHeaders_(response) : {};
+  const relayError = relayToken && status !== 200 ? relayResponseError_(headers, status) : null;
   if (status === 429) {
     const rateLimit = discordRateLimit_(response, status);
     saveDiscordWait_(discord, rateLimit);
     const code = rateLimit.persisted ? 'RATE_LIMITED' : 'RATE_LIMIT_STATE_FAILED';
-    throw new ForwardingFailure_('discord', code, status, true, rateLimit);
+    throw new ForwardingFailure_('discord', code, status, true, rateLimit, relayError);
   }
   if (WEBHOOK_BLOCK_STATUSES_.includes(status)) {
     try {
       discord.properties.setProperty(discord.blockKey, String(status));
     } catch (_) {
-      throw new ForwardingFailure_('discord', 'WEBHOOK_BLOCK_STATE_FAILED', status, true);
+      throw new ForwardingFailure_('discord', 'WEBHOOK_BLOCK_STATE_FAILED', status, true, null, relayError);
     }
     const relayAuthRejected = relayToken && status === 401 &&
-      discordResponseHeaders_(response)['x-gmail-notifier-relay-error'] === 'auth';
+      headers['x-gmail-notifier-relay-error'] === 'auth';
     const code = relayAuthRejected ? 'RELAY_AUTH_REJECTED' : 'WEBHOOK_BLOCKED';
-    throw new ForwardingFailure_('discord', code, status, true);
+    throw new ForwardingFailure_('discord', code, status, true, null, relayError);
   }
   if (status !== 200) {
-    throw new ForwardingFailure_('discord', 'POST_NOT_CONFIRMED', status, status !== 400);
+    throw new ForwardingFailure_('discord', 'POST_NOT_CONFIRMED', status, status !== 400, null, relayError);
   }
   let receipt;
   try {
