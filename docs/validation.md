@@ -33,6 +33,8 @@ Engineering Governance の用語チェッカーを参照するため、`gmail-no
 
 TASK-013 は `node --test tests/forwarding.test.cjs tests/relay.test.mjs` で、ntfy の通知内容と抑制・再試行、Worker の診断ヘッダーを模擬応答で確認する。 [ntfy 通知の試験](runbooks/verify-forwarding.md#ntfy-通知の試験)
 
+同じコマンドでメールへの切替、宛先設定、再送間隔、通知メールの再転送防止を確認する。ローカルでは `MailApp` を模擬する。 [メールによる最終通知の試験](runbooks/verify-forwarding.md#メールによる最終通知の試験)
+
 TASK-014 は `node --test tests/relay.test.mjs` で、Datadog のログ件数・内容と、送信失敗時の Worker の応答を模擬応答で確認する。 [Worker の Datadog ログの試験](runbooks/verify-forwarding.md#worker-の-datadog-ログの試験)
 
 実サービスを使う手順は[試験環境で転送を検証する](runbooks/verify-forwarding.md)を参照する。

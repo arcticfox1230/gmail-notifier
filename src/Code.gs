@@ -262,7 +262,12 @@ function eligibleSender_(message, config, labels) {
       received < config.startAt) {
     return null;
   }
-  const from = extractFromAddress_(message.payload?.headers || []);
+  const headers = message.payload?.headers || [];
+  if (headerValues_(headers, 'Subject').some(subject =>
+    typeof subject === 'string' && subject.toUpperCase().includes(FALLBACK_EMAIL_SUBJECT_MARKER_))) {
+    return null;
+  }
+  const from = extractFromAddress_(headers);
   return config.senders.has(from) ? from : null;
 }
 
@@ -270,7 +275,7 @@ function forwardMessage_(id, config, labels, discord) {
   let stage = 'gmail_metadata';
   try {
     const metadata = Gmail.Users.Messages.get('me', id, {
-      format: 'metadata', metadataHeaders: ['From'], fields: 'internalDate,labelIds,payload(headers)',
+      format: 'metadata', metadataHeaders: ['From', 'Subject'], fields: 'internalDate,labelIds,payload(headers)',
     });
     if (!eligibleSender_(metadata, config, labels)) {
       return false;

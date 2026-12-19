@@ -241,6 +241,28 @@ gnm_release='検証する短縮コミットID'
 git -C /Users/ykawamata/Development/gmail-notifier show "${gnm_release}:relay/worker.mjs" | pbcopy
 ```
 
+## メールによる最終通知の試験
+
+試験 Worker・試験 GAS・非公開の試験 ntfy トピックを使う。Worker は TASK-013 の診断ヘッダーを含む `c53a250` の `relay/worker.mjs` と同じコードを使う。試験 GAS の15分トリガーを外し、実行が終了していることを確認する。
+
+1. 候補コミットの `src/` を試験 GAS に反映する。`clasp push` が4ファイルを転送し、試験 GAS の `Code.gs` 先頭の短縮コミット ID が一致すれば反映完了。試験 GAS のエディタで `inspectPendingMail` を手動実行し、メール送信の新しい権限を求められたらトリガーを所有する試験用 Google アカウントで承認する。 [clasp で候補コミットを反映](#t7-引用除外と-task-008-空一覧の確認) · [インストール型トリガーの実行アカウント](https://developers.google.com/apps-script/guides/triggers/installable#restrictions)
+2. GAS の **プロジェクトの設定 → スクリプト プロパティ** で、`FALLBACK_EMAIL_TO` に監視対象とは別の試験用受信箱1件を登録する。試験 Gmail で「送信待ち」を付けるフィルタの **含む** に `-subject:GMAILNOTIFIERALERT` を追加する。既存条件とラベル設定を確認し、障害通知メールの送信元が `ALLOWED_SENDERS` に入っていないことを確認する。 [設定項目](../configuration.md#script-properties) · [Gmail の検索演算子](https://support.google.com/mail/answer/7190?hl=ja)
+3. 架空メールを1通だけ試験用の「送信待ち」にし、正しい値を復元できる状態で `DISCORD_RELAY_TOKEN` と `NTFY_ACCESS_TOKEN` の**試験用 GAS 側の値だけ**を一時的に不一致にする。次のコマンドで別々の試験値を生成する。
+
+```sh
+openssl rand -hex 32
+```
+
+```sh
+printf 'tk_%s\n' "$(openssl rand -hex 24)"
+```
+
+4. `forwardPendingMail` を1回実行する。GAS に `RELAY_AUTH_REJECTED`、`NTFY_POST_FAILED` と `FALLBACK_EMAIL_SENT` があり、指定した受信箱に件名 `[GMAILNOTIFIERALERT] Discord 転送障害` のメールが1通届けば切替は合格。メール本文に Worker の `auth`、HTTP `401` と ntfy の失敗が分かり、架空メールの件名・本文やトークンを含まないことを確認する。直後に再実行し、`webhook_blocked` と `postAttempts: 0` を確認する。新しい通知メールがなく、Discord の投稿0件と元の「送信待ち」が維持されれば抑制も合格。
+5. 両方のトークンを正しい試験値へ戻し、`resumeDiscordWebhook` を実行する。`unblocked` の後に `forwardPendingMail` を実行し、架空メールが試験 Discord に1件だけ届き、Gmail が「送信済み」になれば復旧は合格。
+6. 別の架空メール1通で、今度は `DISCORD_RELAY_TOKEN` だけを不一致にして `forwardPendingMail` を実行する。GAS に `NTFY_SENT` があり、試験 ntfy に1件届いてメールが増えなければ合格。正しい中継トークンを戻し、手順5で復旧する。
+
+60分後のメール再通知、メール失敗後の15分間隔、通知メールの再転送防止はローカルの模擬応答で確認する。実機で確認が終わったら試験トリガーを再開する。実行の成否を共有する場合は件数と定型コードを使う。
+
 ## Worker の Datadog ログの試験
 
 検証したコミットの `relay/worker.mjs` を試験 Worker に反映する。Worker の **Settings → Runtime variables and secrets** に `DD_API_KEY` を **Secret**、`APP_VERSION` を短縮コミット ID の通常変数として登録する。`DD_ENV` は未設定または `test` とする。Workers Logs ではカスタムログの保存を有効にし、Invocation Logs を無効にする。 [Datadog の設定](../configuration.md#worker-の-datadog-ログ設定)

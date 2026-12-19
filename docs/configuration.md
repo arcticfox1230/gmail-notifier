@@ -6,6 +6,8 @@
 
 手動実行の関数と15分間隔の時間主導型トリガーには、同じ `forwardPendingMail` を指定する。トリガーの設定は試験環境と本番環境でそれぞれ行う。 [GAS のインストール型トリガー](https://developers.google.com/apps-script/guides/triggers/installable)
 
+メールによる最終通知には `MailApp` を使う。マニフェストに追加した送信権限 `script.send_mail` は、反映後にトリガーの作成者が GAS エディタから手動実行して承認する。 [MailApp の送信と権限](https://developers.google.com/apps-script/reference/mail/mail-app)
+
 試験時の `inspectPendingMail` は、対象メールを投稿形式に整形して結果の件数と定型コードを記録する。診断では Discord 投稿と Gmail のラベル更新を行わない。 [整形エラーの切り分け](runbooks/verify-forwarding.md#整形エラーの切り分け)
 
 ## Script Properties
@@ -20,6 +22,7 @@
 | `NTFY_TOPIC_URL` | 中継試験で転送失敗を通知する非公開 ntfy トピックの HTTPS URL。サーバーのルートにトピック名を付ける | `https://ntfy.example.test/relay-trial` |
 | `NTFY_ACCESS_TOKEN` | 上記トピックに送信できる ntfy アクセストークン | 本人が試験 GAS へ直接入力 |
 | `NTFY_ENVIRONMENT` | 通知に表示する環境。任意で、未設定なら `test` | `test`、`main`、`general` |
+| `FALLBACK_EMAIL_TO` | ntfy の送信も失敗した場合の最終通知先。監視対象とは別の本人用受信箱を1件だけ設定。空欄ではメール通知は無効 | 本人が試験 GAS へ直接入力 |
 | `DISCORD_MENTION_USER_ID` | 任意。投稿の先頭でメンションする本人1人の Discord ユーザー ID。アカウント名やメンション記号を含めず、数字の ID を入力する | `123456789012345678`（架空値） |
 | `ALLOWED_SENDERS` | 対象とする送信元の許可リスト。複数のアドレスはカンマ区切りを使う | `notice@example.test` |
 | `START_AT` | 対象期間の開始日時。秒まで、タイムゾーンのオフセットか `Z` を付ける | `2026-12-15T09:00:00+09:00` |
@@ -31,6 +34,8 @@ Gmail フィルタが付けるラベルと差出人条件を、`PENDING_LABEL` �
 中継試験では `DISCORD_RELAY_URL` と `DISCORD_RELAY_TOKEN` を両方設定し、Webhook URL は Worker の Secret `DISCORD_WEBHOOK_URL` に置く。片方のみの登録や形式不一致は `INVALID_DISCORD_RELAY_CONFIG` で停止する。中継設定がある場合の送信先は Worker のみ。両方を外すと `DISCORD_WEBHOOK_URL` への直接投稿に戻る。
 
 中継経路で `NTFY_TOPIC_URL` と `NTFY_ACCESS_TOKEN` を設定すると ntfy 通知を使う。両方とも未設定の場合は通知を無効にする。通知の再送時刻と障害情報は GAS が `NTFY_FORWARDING_NOTICE` に保存する。 [ntfy の認証](https://docs.ntfy.sh/publish/#authentication) · [ntfy 通知の試験](runbooks/verify-forwarding.md#ntfy-通知の試験)
+
+メールの最終通知では、GAS の実行ログに `fallback_email` と `FALLBACK_EMAIL_SENT`、`FALLBACK_EMAIL_FAILED`、`FALLBACK_EMAIL_INVALID_CONFIG` のいずれかを記録する。宛先は実行ログや通知状態に保存しない。件名に `[GMAILNOTIFIERALERT]` を含むメールは転送対象から除外する。 [メールによる最終通知の試験](runbooks/verify-forwarding.md#メールによる最終通知の試験)
 
 ユーザー ID は Discord の「ユーザー設定」→「詳細設定」で開発者モードを有効にした後、自分のユーザーを右クリックして「ユーザー ID をコピー」で取得する。設定が空の場合はメンションなしで投稿し、不正な形式の場合は `INVALID_DISCORD_MENTION_USER_ID` で処理を止める。受け取る通知の種類は Discord と端末の通知設定に従う。 [Discord のユーザー ID の取得](https://support.discord.com/hc/en-us/articles/206346498-Where-can-I-find-my-User-Server-Message-ID) · [Discord のメンション許可設定](https://docs.discord.com/developers/resources/message#allowed-mentions-object)
 

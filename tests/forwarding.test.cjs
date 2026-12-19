@@ -17,16 +17,18 @@ const relayToken = 'a'.repeat(64);
 const relayProperties = { DISCORD_RELAY_URL: `${mockRelay}/`, DISCORD_RELAY_TOKEN: relayToken };
 const mockNtfy = 'https://ntfy.example.test/relay-trial';
 const ntfyProperties = { NTFY_TOPIC_URL: mockNtfy, NTFY_ACCESS_TOKEN: 'tk_TEST_NOTIFICATION' };
+const fallbackAddress = 'fallback-inbox@example.test';
+const fallbackProperties = { ...relayProperties, ...ntfyProperties, FALLBACK_EMAIL_TO: fallbackAddress };
 
 function textPart(text, mimeType = 'text/plain', extra = {}) {
   return { mimeType, body: { data: Buffer.from(text).toString('base64url') }, ...extra };
 }
 
-function mail(text, { labels = [pending], from = allowedSender, when = Date.parse(startAt) } = {}) {
+function mail(text, { labels = [pending], from = allowedSender, when = Date.parse(startAt), subject = '架空の件名' } = {}) {
   return {
     threadId: 'shared-thread', internalDate: String(when), labelIds: labels,
     payload: textPart(text, 'text/plain', {
-      headers: [{ name: 'From', value: from }, { name: 'Subject', value: '架空の件名' }],
+      headers: [{ name: 'From', value: from }, { name: 'Subject', value: subject }],
     }),
   };
 }
@@ -67,6 +69,7 @@ function harness(messages, options = {}) {
   const statuses = [...(options.statuses || [])];
   const responses = [...(options.responses || [])];
   const ntfyStatuses = [...(options.ntfyStatuses || [])];
+  const emailOutcomes = [...(options.emailOutcomes || [])];
   let now = runTime;
   const lock = { tryLock: () => !options.busy, releaseLock: () => calls.push({ action: 'release' }) };
   const context = vm.createContext({
@@ -102,7 +105,7 @@ function harness(messages, options = {}) {
           };
         },
         get: (_, id, query) => {
-          calls.push({ action: query.format, id });
+          calls.push({ action: query.format, id, metadataHeaders: query.metadataHeaders });
           return messages[id];
         },
         modify: (request, _, id) => {
@@ -136,6 +139,11 @@ function harness(messages, options = {}) {
         getContentText: () => response.body ?? options.receipt ?? '{"id":"123"}',
         getHeaders: () => response.headers ?? options.headers ?? { 'retry-after': '60' },
       };
+    } },
+    MailApp: { sendEmail: request => {
+      const reservedUntil = JSON.parse(properties.NTFY_FORWARDING_NOTICE).fallbackEmail.nextAttemptAt;
+      calls.push({ action: 'fallback_email', request, reservedUntil });
+      if (emailOutcomes.shift() === 'throw') throw new Error('RAW_MAIL_FAILURE');
     } },
     Utilities: {
       DigestAlgorithm: { SHA_256: 'sha256' },
@@ -849,6 +857,131 @@ test('leave inspection, direct sends and confirmed posts with only a label failu
   });
   assert.throws(labels.run, /FORWARDING_INCOMPLETE/);
   for (const fixture of [inspect, direct, labels]) assert.equal(fixture.calls.some(call => call.action === 'ntfy'), false);
+});
+
+test('send one fallback email when ntfy returns an HTTP failure and wait an hour before repeating it', () => {
+  const fixture = harness({ one: mail('PRIVATE_MAIL_BODY', { subject: 'PRIVATE_SUBJECT' }) }, {
+    properties: fallbackProperties,
+    responses: [{ status: 401, headers: { 'X-Gmail-Notifier-Relay-Error': 'auth' } }],
+    ntfyStatuses: [503, 503, 503, 503, 503],
+  });
+  const email = () => fixture.calls.filter(call => call.action === 'fallback_email');
+  assert.throws(fixture.run, /FORWARDING_INCOMPLETE/);
+  assert.equal(email().length, 1);
+  const [{ request, reservedUntil }] = email();
+  assert.equal(reservedUntil, runTime + 900_000);
+  assert.equal(request.to, fallbackAddress);
+  assert.match(request.subject, /^\[GMAILNOTIFIERALERT\]/);
+  assert.match(request.body, /NTFY_POST_FAILED.*HTTP 503/);
+  assert.match(request.body, /試験.*JST/);
+  assert.match(request.body, /GAS RELAY_AUTH_REJECTED\nエラーコード Worker auth\nHTTP ステータス 401/);
+  assert.doesNotMatch(request.body, /PRIVATE_|TEST_NOTIFICATION|a{64}|example\.test/);
+  assert.doesNotMatch(fixture.properties.NTFY_FORWARDING_NOTICE, /fallback-inbox|PRIVATE_/);
+  assert.equal(fixture.logs.filter(log => log.code === 'FALLBACK_EMAIL_SENT').length, 1);
+  fixture.run();
+  for (let attempt = 0; attempt < 3; attempt++) {
+    fixture.advanceTime(900_000);
+    fixture.run();
+  }
+  assert.equal(email().length, 1);
+  fixture.advanceTime(900_000);
+  fixture.run();
+  assert.equal(email().length, 2);
+  assert.equal(fixture.calls.filter(call => call.action === 'ntfy').length, 5);
+  assert.equal(fixture.calls.filter(call => call.action === 'post').length, 1);
+  assert.equal(fixture.calls.some(call => call.action === 'modify'), false);
+});
+
+test('retry a failed fallback email on the next ntfy failure after 15 minutes', () => {
+  const fixture = harness({ one: mail('対象') }, {
+    properties: fallbackProperties,
+    responses: [{ status: 401, headers: { 'X-Gmail-Notifier-Relay-Error': 'auth' } }],
+    ntfyStatuses: ['throw', 'throw'],
+    emailOutcomes: ['throw', 'ok'],
+  });
+  const email = () => fixture.calls.filter(call => call.action === 'fallback_email');
+  assert.throws(fixture.run, /FORWARDING_INCOMPLETE/);
+  assert.equal(email().length, 1);
+  assert.match(email()[0].request.body, /^ntfy エラーコード NTFY_POST_FAILED\n/);
+  assert.doesNotMatch(JSON.stringify(fixture.logs), /RAW_NTFY_FAILURE|RAW_MAIL_FAILURE|fallback-inbox/);
+  assert.equal(fixture.logs.find(log => log.event === 'fallback_email').code, 'FALLBACK_EMAIL_FAILED');
+  fixture.advanceTime(899_999);
+  fixture.run();
+  assert.equal(email().length, 1);
+  fixture.advanceTime(1);
+  fixture.run();
+  assert.equal(email().length, 2);
+  assert.equal(fixture.logs.filter(log => log.code === 'FALLBACK_EMAIL_SENT').length, 1);
+});
+
+test('use fallback email for invalid ntfy settings while an intentionally disabled ntfy sends nothing', () => {
+  const response = { status: 401, headers: { 'X-Gmail-Notifier-Relay-Error': 'auth' } };
+  const invalid = harness({ one: mail('対象') }, {
+    properties: { ...fallbackProperties, NTFY_ACCESS_TOKEN: '' }, responses: [response],
+  });
+  assert.throws(invalid.run, /FORWARDING_INCOMPLETE/);
+  assert.equal(invalid.calls.some(call => call.action === 'ntfy'), false);
+  const { request } = invalid.calls.find(call => call.action === 'fallback_email');
+  assert.match(request.body, /^ntfy エラーコード NTFY_INVALID_CONFIG\n/);
+  assert.match(request.body, /GAS RELAY_AUTH_REJECTED/);
+  assert.equal(invalid.logs.find(log => log.event === 'ntfy_notice').code, 'NTFY_INVALID_CONFIG');
+
+  const disabled = harness({ one: mail('対象') }, {
+    properties: { ...fallbackProperties, NTFY_TOPIC_URL: '', NTFY_ACCESS_TOKEN: '' }, responses: [response],
+  });
+  assert.throws(disabled.run, /FORWARDING_INCOMPLETE/);
+  assert.equal(disabled.calls.some(call => ['ntfy', 'fallback_email'].includes(call.action)), false);
+});
+
+test('stop fallback email when ntfy recovers and when a confirmed post only fails to update its label', () => {
+  const firstSuccess = harness({ one: mail('対象') }, {
+    properties: fallbackProperties, responses: [{ status: 400 }], ntfyStatuses: [202],
+  });
+  assert.throws(firstSuccess.run, /FORWARDING_INCOMPLETE/);
+  assert.equal(firstSuccess.logs.find(log => log.event === 'ntfy_notice').code, 'NTFY_SENT');
+  assert.equal(firstSuccess.calls.some(call => call.action === 'fallback_email'), false);
+
+  const recovered = harness({ one: mail('対象') }, {
+    properties: fallbackProperties,
+    responses: [{ status: 401, headers: { 'X-Gmail-Notifier-Relay-Error': 'auth' } }],
+    ntfyStatuses: [502, 202],
+  });
+  assert.throws(recovered.run, /FORWARDING_INCOMPLETE/);
+  recovered.advanceTime(900_000);
+  recovered.run();
+  assert.equal(recovered.calls.filter(call => call.action === 'fallback_email').length, 1);
+  assert.equal(recovered.logs.filter(log => log.code === 'NTFY_SENT').length, 1);
+  assert.equal(JSON.parse(recovered.properties.NTFY_FORWARDING_NOTICE).fallbackEmail, undefined);
+
+  const labels = harness({ one: mail('対象') }, { properties: fallbackProperties, failLabelUpdate: true });
+  assert.throws(labels.run, /FORWARDING_INCOMPLETE/);
+  assert.equal(labels.calls.some(call => ['ntfy', 'fallback_email'].includes(call.action)), false);
+});
+
+test('leave an unconfigured fallback off and reject multiple email recipients without logging them', () => {
+  for (const address of ['', 'first@example.test,second@example.test']) {
+    const fixture = harness({ one: mail('対象') }, {
+      properties: { ...fallbackProperties, FALLBACK_EMAIL_TO: address },
+      responses: [{ status: 400 }], ntfyStatuses: [403],
+    });
+    assert.throws(fixture.run, /FORWARDING_INCOMPLETE/);
+    assert.equal(fixture.calls.some(call => call.action === 'fallback_email'), false);
+    assert.equal(fixture.logs.some(log => log.code === 'FALLBACK_EMAIL_INVALID_CONFIG'), Boolean(address));
+    assert.doesNotMatch(JSON.stringify(fixture.logs), /first@example\.test|second@example\.test/);
+  }
+});
+
+test('skip a fallback email before reading its body even when its sender and label match', () => {
+  const fixture = harness({
+    alert: mail('通知メール', { subject: 'Re: [GMAILNOTIFIERALERT] Discord 転送障害' }),
+    ordinary: mail('件名なしの通常メール', { subject: null }),
+  }, { properties: fallbackProperties });
+  fixture.run();
+  const metadata = fixture.calls.find(call => call.action === 'metadata' && call.id === 'alert');
+  assert.deepEqual(Array.from(metadata.metadataHeaders), ['From', 'Subject']);
+  assert.equal(fixture.calls.some(call => call.action === 'full' && call.id === 'alert'), false);
+  assert.equal(fixture.logs.find(log => log.event === 'forwarding').skipped, 1);
+  assert.equal(fixture.calls.filter(call => call.action === 'post').length, 1);
 });
 
 test('use an unknown rate limit scope and the normal fallback for unusable headers', () => {

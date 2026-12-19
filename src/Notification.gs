@@ -3,6 +3,7 @@ const NOTICE_REPEAT_MS_ = 60 * 60 * 1000;
 const NOTICE_RETRY_MS_ = 15 * 60 * 1000;
 const NOTICE_TIMEOUT_SECONDS_ = 5;
 const NOTICE_LIMIT_BYTES_ = 4096;
+const FALLBACK_EMAIL_SUBJECT_MARKER_ = '[GMAILNOTIFIERALERT]';
 
 function relayResponseError_(headers, status) {
   const code = headers['x-gmail-notifier-relay-error'];
@@ -47,17 +48,17 @@ function notifyForwardingSafely_(properties, values, result) {
       (result.status !== 'rate_limit_wait' || result.waitReason === 'http_429');
     if (!failures.length && (!sameWait || !state.message)) return;
 
-    const environment = (values.NTFY_ENVIRONMENT || 'test').trim();
+    const environmentKey = (values.NTFY_ENVIRONMENT || 'test').trim();
     const environments = { test: '試験', main: 'メイン', general: '汎用' };
-    if (!/^https:\/\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?\/[a-z0-9_-]{1,64}$/i.test(url) ||
-        !/^[A-Za-z0-9_-]{1,256}$/.test(token) || !Object.prototype.hasOwnProperty.call(environments, environment)) {
-      logNotice_('NTFY_INVALID_CONFIG');
-      return;
-    }
+    const environment = Object.prototype.hasOwnProperty.call(environments, environmentKey)
+      ? environments[environmentKey] : null;
+    const ntfyConfigured = environment &&
+      /^https:\/\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?\/[a-z0-9_-]{1,64}$/i.test(url) &&
+      /^[A-Za-z0-9_-]{1,256}$/.test(token);
 
     const now = Date.now();
     if (failures.length) {
-      state.message = forwardingNoticeMessage_(failures, environments[environment], now);
+      state.message = forwardingNoticeMessage_(failures, environment || '環境設定不明', now);
       state.activeKinds = Array.from(new Set(failures.map(failure =>
         [failure.stage, failure.code, failure.httpStatus, failure.relayError?.workerCode, failure.relayError?.origin].join('/'))));
       if (failures.some(failure => failure.httpStatus === 429 && failure.rateLimit?.persisted)) {
@@ -68,9 +69,8 @@ function notifyForwardingSafely_(properties, values, result) {
         delete state.waitStatus;
       }
     }
-    const notifiedKinds = new Set(state.notifiedKinds || []);
-    const newKind = (state.activeKinds || []).some(kind => !notifiedKinds.has(kind));
-    if (state.nextAttemptAt > now && (state.deliveryPending || !newKind)) {
+    const activeKinds = state.activeKinds || [];
+    if (noticeIsCoolingDown_(state, activeKinds, now)) {
       if (failures.length) properties.setProperty(FORWARDING_NOTICE_PROPERTY_, JSON.stringify(state));
       return;
     }
@@ -79,38 +79,90 @@ function notifyForwardingSafely_(properties, values, result) {
     state.nextAttemptAt = now + NOTICE_RETRY_MS_;
     state.deliveryPending = true;
     properties.setProperty(FORWARDING_NOTICE_PROPERTY_, JSON.stringify(state));
-    let status = null;
-    try {
-      status = UrlFetchApp.fetch(url, {
-        method: 'post', contentType: 'text/plain; charset=utf-8', payload: state.message,
-        headers: { Authorization: `Bearer ${token}`, Title: 'gmail-notifier' },
-        followRedirects: false, muteHttpExceptions: true, timeoutSeconds: NOTICE_TIMEOUT_SECONDS_,
-      }).getResponseCode();
-    } catch (_) {
-      // The original forwarding result is reported by the caller.
+    const ntfy = ntfyConfigured ? postNtfyNotice_(url, token, state.message) : {
+      code: 'NTFY_INVALID_CONFIG', httpStatus: null,
+    };
+    const sent = ntfy.code === 'NTFY_SENT';
+    completeNoticeAttempt_(state, activeKinds, sent);
+    logNotice_(ntfy.code, ntfy.httpStatus);
+    if (sent) {
+      delete state.fallbackEmail;
+    } else {
+      sendFallbackEmail_(properties, values.FALLBACK_EMAIL_TO, state, activeKinds, ntfy);
     }
-    const sent = status >= 200 && status < 300;
-    state.nextAttemptAt = Date.now() + (sent ? NOTICE_REPEAT_MS_ : NOTICE_RETRY_MS_);
-    state.deliveryPending = !sent;
-    if (sent) state.notifiedKinds = Array.from(new Set([...notifiedKinds, ...(state.activeKinds || [])]));
-    logNotice_(sent ? 'NTFY_SENT' : 'NTFY_POST_FAILED', status);
     properties.setProperty(FORWARDING_NOTICE_PROPERTY_, JSON.stringify(state));
   } catch (_) {
     logNotice_('NTFY_NOTICE_STATE_FAILED');
   }
 }
 
+function postNtfyNotice_(url, token, message) {
+  try {
+    const httpStatus = UrlFetchApp.fetch(url, {
+      method: 'post', contentType: 'text/plain; charset=utf-8', payload: message,
+      headers: { Authorization: `Bearer ${token}`, Title: 'gmail-notifier' },
+      followRedirects: false, muteHttpExceptions: true, timeoutSeconds: NOTICE_TIMEOUT_SECONDS_,
+    }).getResponseCode();
+    return { code: httpStatus >= 200 && httpStatus < 300 ? 'NTFY_SENT' : 'NTFY_POST_FAILED', httpStatus };
+  } catch (_) {
+    return { code: 'NTFY_POST_FAILED', httpStatus: null };
+  }
+}
+
+function sendFallbackEmail_(properties, configuredAddress, state, activeKinds, ntfy) {
+  if (!configuredAddress?.trim()) return;
+  const to = normalizeAddress_(configuredAddress);
+  if (!to) {
+    console.info(JSON.stringify({ event: 'fallback_email', code: 'FALLBACK_EMAIL_INVALID_CONFIG' }));
+    return;
+  }
+  const now = Date.now();
+  const delivery = state.fallbackEmail || {};
+  if (noticeIsCoolingDown_(delivery, activeKinds, now)) return;
+
+  delivery.nextAttemptAt = now + NOTICE_RETRY_MS_;
+  delivery.deliveryPending = true;
+  state.fallbackEmail = delivery;
+  properties.setProperty(FORWARDING_NOTICE_PROPERTY_, JSON.stringify(state));
+  const ntfyStatus = ntfy.httpStatus === null ? '' : ` | HTTP ${ntfy.httpStatus}`;
+  let sent = false;
+  try {
+    MailApp.sendEmail({
+      to,
+      subject: `${FALLBACK_EMAIL_SUBJECT_MARKER_} Discord 転送障害`,
+      body: `ntfy エラーコード ${ntfy.code}${ntfyStatus}\n\n${state.message}`,
+    });
+    sent = true;
+  } catch (_) {
+    // Preserve the original forwarding result and omit raw errors from logs.
+  }
+  completeNoticeAttempt_(delivery, activeKinds, sent);
+  console.info(JSON.stringify({
+    event: 'fallback_email', code: sent ? 'FALLBACK_EMAIL_SENT' : 'FALLBACK_EMAIL_FAILED',
+  }));
+}
+
+function noticeIsCoolingDown_(delivery, activeKinds, now) {
+  return delivery.nextAttemptAt > now && (delivery.deliveryPending ||
+    activeKinds.every(kind => delivery.notifiedKinds?.includes(kind)));
+}
+
+function completeNoticeAttempt_(delivery, activeKinds, sent) {
+  delivery.nextAttemptAt = Date.now() + (sent ? NOTICE_REPEAT_MS_ : NOTICE_RETRY_MS_);
+  delivery.deliveryPending = !sent;
+  if (sent) delivery.notifiedKinds = Array.from(new Set([...(delivery.notifiedKinds || []), ...activeKinds]));
+}
+
 function readNoticeState_(properties, value) {
   if (!value) return {};
   try {
     const state = JSON.parse(value);
-    if (state && typeof state === 'object' && !Array.isArray(state) &&
-        [state.activeKinds, state.notifiedKinds].every(kinds =>
-          kinds === undefined || (Array.isArray(kinds) && kinds.every(kind => typeof kind === 'string'))) &&
+    if (validNoticeDelivery_(state) &&
+        (state.fallbackEmail === undefined || validNoticeDelivery_(state.fallbackEmail)) &&
+        (state.activeKinds === undefined || (Array.isArray(state.activeKinds) &&
+          state.activeKinds.every(kind => typeof kind === 'string'))) &&
         (state.message === undefined || typeof state.message === 'string') &&
-        (state.deliveryPending === undefined || typeof state.deliveryPending === 'boolean') &&
-        (state.waitStatus === undefined || ['webhook_blocked', 'rate_limit_wait'].includes(state.waitStatus)) &&
-        (state.nextAttemptAt === undefined || Number.isSafeInteger(state.nextAttemptAt))) {
+        (state.waitStatus === undefined || ['webhook_blocked', 'rate_limit_wait'].includes(state.waitStatus))) {
       return state;
     }
   } catch (_) {
@@ -119,6 +171,14 @@ function readNoticeState_(properties, value) {
   logNotice_('NTFY_NOTICE_STATE_INVALID');
   properties.deleteProperty(FORWARDING_NOTICE_PROPERTY_);
   return {};
+}
+
+function validNoticeDelivery_(delivery) {
+  return delivery && typeof delivery === 'object' && !Array.isArray(delivery) &&
+    (delivery.notifiedKinds === undefined || (Array.isArray(delivery.notifiedKinds) &&
+      delivery.notifiedKinds.every(kind => typeof kind === 'string'))) &&
+    (delivery.deliveryPending === undefined || typeof delivery.deliveryPending === 'boolean') &&
+    (delivery.nextAttemptAt === undefined || Number.isSafeInteger(delivery.nextAttemptAt));
 }
 
 function logNotice_(code, httpStatus = null) {

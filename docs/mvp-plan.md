@@ -297,6 +297,20 @@ ntfy への送信が失敗した場合は、その実行中の再試行は行わ
 
 2026-12-19、`4c702e3` に対する作業差分の通常確認で、障害の種類が変わった場合の通知抑制、成功後の待機での古い429通知の再送、Worker の `internal_error` の欠落、長文通知の上限超過を再現して修正した。新しい種類の障害を通知しつつ、ntfy 自体が失敗した場合は15分間隔を維持する。Worker の内部例外では投稿結果未確認としてコードを通知する。 [TASK-013・TASK-014 のレビュー記録](#task-013task-014-のレビュー記録)
 
+#### メールによる最終通知
+
+2026-12-19、本人が ntfy への送信も失敗した場合の最終通知経路をメールと決定し、監視対象とは別の受信箱と送信条件を承認した。
+
+| 項目 | 実装仕様 |
+| --- | --- |
+| 宛先 | 本人が普段確認する、監視対象の Gmail から独立した受信箱1件。各 GAS の Script Properties に `FALLBACK_EMAIL_TO` を設定する。試験は本人が指定した試験用の宛先を使う。 |
+| 切替条件 | Discord 転送障害が ntfy 通知の対象となり、ntfy の試行が HTTP 非2xx・通信例外・タイムアウトで失敗した場合、その実行でメールを1回試す。設定済みの ntfy に設定不備が見つかった場合も対象にする。ntfy を意図的に無効にしている実行と、ntfy が HTTP 2xx を返した実行は対象外。 |
+| 繰り返し | 同じ障害へのメールは初回に送り、通知経路が復旧せず障害が続く場合は、最後にメールを送信できた時点から60分以降の最初の ntfy 失敗で再通知する。メール送信も失敗した場合は、その実行では再試行せず、15分以降の次の ntfy 失敗で再試行する。GAS プロジェクトごとに状態を保持する。 |
+| 通知内容 | 対象環境、時刻、転送障害の定型コードと発生元、ntfy 送信失敗の定型コード、判明した HTTP ステータスを載せる。メール内容、メール ID、認証情報は含めない。 |
+| 権限と循環防止 | 試験 GAS で `MailApp.sendEmail` に必要な `script.send_mail` を承認する。Gmail フィルタで通知用の件名を除外し、通知メールの送信元を許可リストに加えない。GAS も件名の `[GMAILNOTIFIERALERT]` を判定する。 [MailApp の送信と権限](https://developers.google.com/apps-script/reference/mail/mail-app#sendemailrecipient,-subject,-body) |
+
+2026-12-19、`c53a250` を基準とする作業差分で `node --test tests/forwarding.test.cjs tests/relay.test.mjs` は87件合格、失敗・スキップ0件。模擬の HTTP 失敗・通信例外・設定不備からの切替、ntfy 成功と無効時の抑制、60分・15分の間隔、通知メールの除外、秘密情報を含まないことを確認した。`python3 -B scripts/check_docs.py` は10文書・共通参照15件で指摘0件（終了コード0）。試験手順と実装を照合済みで、実環境でのメール受信と権限確認は本人の確認を待つ。 [メールによる最終通知の試験](runbooks/verify-forwarding.md#メールによる最終通知の試験)
+
 ### TASK-014 — 試験 Worker の Datadog ログ
 
 #### 初回実装の記録
@@ -336,6 +350,8 @@ TASK-014 だけのコミット対象では、同じコマンドで68件合格、
 ローカルの Workers ランタイムでも、互換日 `2025-09-01` と `2026-12-19` で正常投稿・認証拒否・メソッド拒否の各1件を確認した。従来の `redirect: "error"` は互換設定によって Datadog への最初のリクエストも失敗するため、`redirect: "manual"` で HTTP 3xx を送信失敗として扱う。模擬 Datadog の HTTP 307 を受けた場合も転送先へリダイレクトせず、GAS への HTTP 200 と Discord の投稿 ID を維持した。 [Cloudflare のリダイレクト互換設定](https://developers.cloudflare.com/workers/configuration/compatibility-flags/#reject-redirects-in-fetch)
 
 `python3 -B scripts/check_docs.py` は10文書・共通参照15件で指摘0件（終了コード0）。試験手順のタグ、認証拒否・正常投稿の合格条件、Datadog への送信失敗を確認する場所を実装と照合した。試験 Worker に反映した後の Datadog 受信は本人の確認を待つ。 [Worker の Datadog ログの試験](runbooks/verify-forwarding.md#worker-の-datadog-ログの試験)
+
+2026-12-19、試験 Worker 単体試験は本人確認で合格。GitHub Builds で `deploy/relay-test` の `c53a250` を試験 Worker `gmail-notifier-relay-test` に反映した（14:16 JST、デプロイ時の Version ID `64e6019a-7eb0-49b9-91a4-cdfbaaeacd61`）。本人は GET の HTTP `405` と、未登録だった `DD_API_KEY` を Secret に登録した後の Datadog 受信を確認した。試験 GAS からの認証拒否と正常投稿のログは結合試験で確認する。
 
 #### TASK-013・TASK-014 のレビュー記録
 
