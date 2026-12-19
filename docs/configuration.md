@@ -20,9 +20,9 @@
 | `DISCORD_RELAY_URL` | 中継試験で使用する Worker の HTTPS URL。パス・クエリなしで登録 | `https://gmail-notifier-relay-test.<SUBDOMAIN>.workers.dev` |
 | `DISCORD_RELAY_TOKEN` | 中継試験で Worker と共有する認証トークン。`openssl rand -hex 32` で生成した小文字16進数64桁 | Worker の同名 Secret と同じ値 |
 | `NTFY_TOPIC_URL` | 中継試験で転送失敗を通知する非公開 ntfy トピックの HTTPS URL。サーバーのルートにトピック名を付ける | `https://ntfy.example.test/relay-trial` |
-| `NTFY_ACCESS_TOKEN` | 上記トピックに送信できる ntfy アクセストークン | 本人が試験 GAS へ直接入力 |
+| `NTFY_ACCESS_TOKEN` | `39c6760` の中継経路で ntfy 通知を有効にする場合に必須。上記トピックに送信できるアクセストークン | 本人が試験 GAS へ直接入力 |
 | `NTFY_ENVIRONMENT` | 通知に表示する環境。任意で、未設定なら `test` | `test`、`main`、`general` |
-| `FALLBACK_EMAIL_TO` | ntfy の送信も失敗した場合の最終通知先。監視対象とは別の本人用受信箱を1件だけ設定。空欄ではメール通知は無効 | 本人が試験 GAS へ直接入力 |
+| `FALLBACK_EMAIL_TO` | 障害通知の宛先メールアドレス。監視対象の Gmail アカウントとは別のアカウントのアドレスを1件設定。空欄ではメール通知は無効 | 本人が試験 GAS へ直接入力 |
 | `DISCORD_MENTION_USER_ID` | 任意。投稿の先頭でメンションする本人1人の Discord ユーザー ID。アカウント名やメンション記号を含めず、数字の ID を入力する | `123456789012345678`（架空値） |
 | `ALLOWED_SENDERS` | 対象とする送信元の許可リスト。複数のアドレスはカンマ区切りを使う | `notice@example.test` |
 | `START_AT` | 対象期間の開始日時。秒まで、タイムゾーンのオフセットか `Z` を付ける | `2026-12-15T09:00:00+09:00` |
@@ -33,9 +33,9 @@ Gmail フィルタが付けるラベルと差出人条件を、`PENDING_LABEL` �
 
 中継試験では `DISCORD_RELAY_URL` と `DISCORD_RELAY_TOKEN` を両方設定し、Webhook URL は Worker の Secret `DISCORD_WEBHOOK_URL` に置く。片方のみの登録や形式不一致は `INVALID_DISCORD_RELAY_CONFIG` で停止する。中継設定がある場合の送信先は Worker のみ。両方を外すと `DISCORD_WEBHOOK_URL` への直接投稿に戻る。
 
-中継経路で `NTFY_TOPIC_URL` と `NTFY_ACCESS_TOKEN` を設定すると ntfy 通知を使う。両方とも未設定の場合は通知を無効にする。通知の再送時刻と障害情報は GAS が `NTFY_FORWARDING_NOTICE` に保存する。 [ntfy の認証](https://docs.ntfy.sh/publish/#authentication) · [ntfy 通知の試験](runbooks/verify-forwarding.md#ntfy-通知の試験)
+中継経路の `39c6760` では、ntfy 通知に `NTFY_TOPIC_URL` と `NTFY_ACCESS_TOKEN` が必要。URL だけを設定した状態で対象の転送障害を検知すると、`NTFY_INVALID_CONFIG` を記録し、ntfy に HTTP リクエストを送らずメールへの切替判定に進む。両方とも未設定の場合は ntfy とメールの障害通知を無効にする。通知の再送時刻と障害情報は GAS が `NTFY_FORWARDING_NOTICE` に保存する。 [結合試験の対象版と再開条件](mvp-plan.md#結合試験の対象版と再開条件) · [ntfy の認証](https://docs.ntfy.sh/publish/#authentication)
 
-メールの最終通知では、GAS の実行ログに `fallback_email` と `FALLBACK_EMAIL_SENT`、`FALLBACK_EMAIL_FAILED`、`FALLBACK_EMAIL_INVALID_CONFIG` のいずれかを記録する。宛先は実行ログや通知状態に保存しない。件名に `[GMAILNOTIFIERALERT]` を含むメールは転送対象から除外する。 [メールによる最終通知の試験](runbooks/verify-forwarding.md#メールによる最終通知の試験)
+メールの最終通知では、GAS の実行ログに `fallback_email` と `FALLBACK_EMAIL_SENT`、`FALLBACK_EMAIL_FAILED`、`FALLBACK_EMAIL_INVALID_CONFIG` のいずれかを記録する。宛先は実行ログや通知状態に保存しない。`[GMAILNOTIFIERALERT]` は障害通知メールの固定件名マーカーで、GAS は件名にこのマーカーがあるメールを転送対象から除外する。 [メールによる最終通知の試験](runbooks/verify-forwarding.md#メールによる最終通知の試験)
 
 ユーザー ID は Discord の「ユーザー設定」→「詳細設定」で開発者モードを有効にした後、自分のユーザーを右クリックして「ユーザー ID をコピー」で取得する。設定が空の場合はメンションなしで投稿し、不正な形式の場合は `INVALID_DISCORD_MENTION_USER_ID` で処理を止める。受け取る通知の種類は Discord と端末の通知設定に従う。 [Discord のユーザー ID の取得](https://support.discord.com/hc/en-us/articles/206346498-Where-can-I-find-my-User-Server-Message-ID) · [Discord のメンション許可設定](https://docs.discord.com/developers/resources/message#allowed-mentions-object)
 

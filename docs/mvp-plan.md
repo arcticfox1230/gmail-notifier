@@ -215,7 +215,9 @@ Engineering Governance の適用版は[作業ルール](../AGENTS.md#目的と�
 
 ### TASK-013 — 中継経路のエラー一覧
 
-試験 GAS と中継 Worker に反映済みの `e763434` を基準とする。GAS は中継 URL のルートへ認証付きの JSON `POST` を送り、Worker は固定の Discord Webhook に `wait=true` で1回送る。両方ともリダイレクトを追わない。GAS は HTTP 200 と数字列の投稿 ID を受け取った後に Gmail のラベルを更新する。中継時の `postAttempts` は GAS から Worker へのリクエスト試行数で、Worker から Discord へ送った回数は表さない。 [Apps Script の HTTP 応答の扱い](https://developers.google.com/apps-script/reference/url-fetch/url-fetch-app) · [Discord Webhook の実行](https://docs.discord.com/developers/resources/webhook#execute-webhook)
+以下は通知仕様の検討に使った `e763434` 時点の記録。更新後の Worker が追加した発生元コードは[ntfy 通知の実装と検証](#ntfy-通知の実装と検証)、試験 Worker と試験 GAS の対象版は[結合試験の対象版と再開条件](#結合試験の対象版と再開条件)を参照する。
+
+GAS は中継 URL のルートへ認証付きの JSON `POST` を送り、Worker は固定の Discord Webhook に `wait=true` で1回送る。両方ともリダイレクトを追わない。GAS は HTTP 200 と数字列の投稿 ID を受け取った後に Gmail のラベルを更新する。中継時の `postAttempts` は GAS から Worker へのリクエスト試行数で、Worker から Discord へ送った回数は表さない。 [Apps Script の HTTP 応答の扱い](https://developers.google.com/apps-script/reference/url-fetch/url-fetch-app) · [Discord Webhook の実行](https://docs.discord.com/developers/resources/webhook#execute-webhook)
 
 下表の GAS の失敗は `stage: discord` に記録される。失敗したメールは「送信待ち」に残る。「中断」は現在の実行で後続メールの処理を止めることを指す。「停止」は中断に加えて同じ送信経路の停止状態を保存し、次回以降の送信も止めることを指す。「継続」は失敗したメールをその実行中に再送せず、次のメールに進むことを指す。
 
@@ -225,10 +227,10 @@ Worker は表の上から順に検査する。認証拒否の `401` にだけ自
 
 | HTTP 応答 | 発生条件 | GAS の記録と挙動 |
 | --- | --- | --- |
-| `404` | ルート以外のパス、またはクエリ付き。現行 GAS は設定検証でそのような URL を拒否する | `WEBHOOK_BLOCKED`、停止。応答元を示すヘッダーはない |
-| `405`、`Allow: POST` | ルートへの `GET` など、`POST` 以外。現行 GAS は `POST` を使用するため、ブラウザでの到達確認では想定どおり | GAS が受け取った場合は `POST_NOT_CONFIRMED`、中断 |
+| `404` | ルート以外のパス、またはクエリ付き。GAS は設定検証でそのような URL を拒否する | `WEBHOOK_BLOCKED`、停止。応答元を示すヘッダーはない |
+| `405`、`Allow: POST` | ルートへの `GET` など、`POST` 以外。GAS は `POST` を使用するため、ブラウザでの到達確認では想定どおり | GAS が受け取った場合は `POST_NOT_CONFIRMED`、中断 |
 | `503` | Worker の `DISCORD_RELAY_TOKEN` または `DISCORD_WEBHOOK_URL` が未設定、または所定の形式に合わない | `POST_NOT_CONFIRMED`、中断。Discord 由来の `503` と区別できない |
-| `401`、`X-Gmail-Notifier-Relay-Error: auth` | Bearer トークンなし、形式不正、または Worker 側の値と不一致 | `RELAY_AUTH_REJECTED`、停止。現行ログで Worker の認証拒否を識別できる |
+| `401`、`X-Gmail-Notifier-Relay-Error: auth` | Bearer トークンなし、形式不正、または Worker 側の値と不一致 | `RELAY_AUTH_REJECTED`、停止。GAS のログで Worker の認証拒否を識別できる |
 | `400` | JSON を読めない、`content` が文字列でない、空白のみ、または UTF-16 で2,000コード単位を超える | `POST_NOT_CONFIRMED`、継続。次の行の `400` や Discord 由来の `400` との区別はできない |
 | `400` | `allowed_mentions` が不正な型、`users` が配列でない、2人以上、または唯一の ID が所定の形式・範囲外 | `POST_NOT_CONFIRMED`、継続 |
 
@@ -248,18 +250,18 @@ Worker は Discord のエラー本文を GAS に返さない。`429` は例外�
 
 #### Worker のコードの外で起きる例外と判別の限界
 
-| 発生箇所と条件 | GAS からの見え方と現行処理 |
+| 発生箇所と条件 | GAS からの見え方と処理 |
 | --- | --- |
 | GAS の中継 URL やトークンが片方だけ設定されたか、いずれかの形式が不正 | `configuration` の `INVALID_DISCORD_RELAY_CONFIG`。Worker に送る前に終了する。両方が空の場合は従来の直接投稿経路を選ぶ |
 | GAS の `UrlFetchApp.fetch` または HTTP 状態の取得で例外。例として接続・名前解決・TLS・通信タイムアウト | `discord` の `OPERATION_FAILED`、`httpStatus: null`、中断。`postAttempts` は加算済み。Worker への到達や投稿の成否は判別できない |
 | GAS の実行が強制終了し、例外処理や集計まで到達しない | GAS の実行ログに定型コードが残らない場合がある。この実行内の処理からは応答の有無を記録できない |
-| Cloudflare が Worker の処理を経ずに応答するか、未処理例外や実行制限でエラーページを生成する | 受け取った HTTP 状態で GAS が分類する。有効なルートがない `404` やアクセス制限の `403` も `WEBHOOK_BLOCKED` になり得る。Cloudflare の独自エラー番号は現行ログに保存しない |
-| GAS が受け取った `200` の本文を読めない、または数字列の投稿 ID がない | `INVALID_POST_RECEIPT`、中断。現行 Worker は Discord の不正な `200` を `502` に変換するため、このコードは GAS 自身が `200` を検査した結果 |
+| Cloudflare が Worker の処理を経ずに応答するか、未処理例外や実行制限でエラーページを生成する | 受け取った HTTP 状態で GAS が分類する。有効なルートがない `404` やアクセス制限の `403` も `WEBHOOK_BLOCKED` になり得る。当時の GAS のログには Cloudflare の独自エラー番号を保存しない |
+| GAS が受け取った `200` の本文を読めない、または数字列の投稿 ID がない | `INVALID_POST_RECEIPT`、中断。Worker は Discord の不正な `200` を `502` に変換するため、このコードは GAS 自身が `200` を検査した結果 |
 | GAS が経路停止や待機期限を保存できない | `WEBHOOK_BLOCK_STATE_FAILED` または `RATE_LIMIT_STATE_FAILED`。応答元の異常とは別の状態保存失敗 |
 | GAS が保存済みの停止状態や待機期限を検出する | `webhook_blocked` または `rate_limit_wait`、`postAttempts: 0`。新たな Worker 応答は発生しない |
 | `200` と投稿 ID を確認した後に残り枠が0、または Gmail のラベル更新だけが失敗 | 残り枠が0なら投稿を確認済みとして `discord_bucket_exhausted` を記録し、残りを待機させる。ラベル更新失敗なら `gmail_label_update` の `OPERATION_FAILED`。どちらも投稿応答そのものは正常 |
 
-Cloudflare 側が生成する HTTP エラーの状態は固定ではない。現行 GAS の `stage: discord` は Worker 呼び出しも含むため、応答元の根拠にはならない。特に `400`・`502`・`503` を HTTP 状態だけで中継障害と断定できない。ntfy の通知対象、発生箇所を区別するための定型コード、繰り返しの通知間隔はこの一覧を基に決める。 [Cloudflare Workers が生成するエラー](https://developers.cloudflare.com/workers/observability/errors/#error-pages-generated-by-workers) · [TASK-013 の課題一覧](backlog.md#task-013--discord-へのメール転送の失敗保留を-ntfy-で通知)
+Cloudflare 側が生成する HTTP エラーの状態は固定ではない。GAS の `stage: discord` は Worker 呼び出しも含むため、応答元の根拠にはならない。特に `400`・`502`・`503` を HTTP 状態だけで中継障害と断定できない。この一覧を基に ntfy の通知対象、発生箇所を区別する定型コード、通知間隔を検討した。 [Cloudflare Workers が生成するエラー](https://developers.cloudflare.com/workers/observability/errors/#error-pages-generated-by-workers) · [TASK-013 の課題一覧](backlog.md#task-013--discord-へのメール転送の失敗保留を-ntfy-で通知)
 
 2026-12-19、`e763434` の分岐、GAS のログコード、公式資料を照合した。文書検査は10文書・共通参照15件で指摘0件（終了コード0）。
 
@@ -299,11 +301,11 @@ ntfy への送信が失敗した場合は、その実行中の再試行は行わ
 
 #### メールによる最終通知
 
-2026-12-19、本人が ntfy への送信も失敗した場合の最終通知経路をメールと決定し、監視対象とは別の受信箱と送信条件を承認した。
+2026-12-19、本人が ntfy への送信も失敗した場合の最終通知経路をメールと決定し、監視対象の Gmail アカウントとは別の宛先を使うことと、送信条件を承認した。
 
 | 項目 | 実装仕様 |
 | --- | --- |
-| 宛先 | 本人が普段確認する、監視対象の Gmail から独立した受信箱1件。各 GAS の Script Properties に `FALLBACK_EMAIL_TO` を設定する。試験は本人が指定した試験用の宛先を使う。 |
+| 宛先 | 障害通知の宛先メールアドレスを `FALLBACK_EMAIL_TO` に1件設定する。監視対象の Gmail アカウントとは別のアカウントのメールアドレスを本人が指定する。 |
 | 切替条件 | Discord 転送障害が ntfy 通知の対象となり、ntfy の試行が HTTP 非2xx・通信例外・タイムアウトで失敗した場合、その実行でメールを1回試す。設定済みの ntfy に設定不備が見つかった場合も対象にする。ntfy を意図的に無効にしている実行と、ntfy が HTTP 2xx を返した実行は対象外。 |
 | 繰り返し | 同じ障害へのメールは初回に送り、通知経路が復旧せず障害が続く場合は、最後にメールを送信できた時点から60分以降の最初の ntfy 失敗で再通知する。メール送信も失敗した場合は、その実行では再試行せず、15分以降の次の ntfy 失敗で再試行する。GAS プロジェクトごとに状態を保持する。 |
 | 通知内容 | 対象環境、時刻、転送障害の定型コードと発生元、ntfy 送信失敗の定型コード、判明した HTTP ステータスを載せる。メール内容、メール ID、認証情報は含めない。 |
@@ -311,13 +313,32 @@ ntfy への送信が失敗した場合は、その実行中の再試行は行わ
 
 2026-12-19、`c53a250` を基準とする作業差分で `node --test tests/forwarding.test.cjs tests/relay.test.mjs` は87件合格、失敗・スキップ0件。模擬の HTTP 失敗・通信例外・設定不備からの切替、ntfy 成功と無効時の抑制、60分・15分の間隔、通知メールの除外、秘密情報を含まないことを確認した。`python3 -B scripts/check_docs.py` は10文書・共通参照15件で指摘0件（終了コード0）。試験手順と実装を照合済みで、実環境でのメール受信と権限確認は本人の確認を待つ。 [メールによる最終通知の試験](runbooks/verify-forwarding.md#メールによる最終通知の試験)
 
+#### 結合試験の対象版と再開条件
+
+| 対象 | コミット | 確認状況 |
+| --- | --- | --- |
+| 試験 Worker `gmail-notifier-relay-test` | `c53a250` | 本人が反映し、HTTP 405 と Worker 自身が送った Datadog ログの受信を確認済み。 |
+| 試験 GAS `gmail-notifier-test` | `39c6760` | メールによる最終通知を含む候補。ローカル87件合格の作業差分を含む。試験 GAS への反映は未確認。 |
+
+両コミットの `relay/worker.mjs` に差分がないため、この組み合わせでは試験 Worker を再反映せずに使う。GAS 候補を差し替える場合は、Worker との互換性と試験結果を引き継げる範囲を確認する。 [Worker 単体の記録](#障害調査用ログの実装と検証)
+
+本人が使っている ntfy の設定は URL のみで、トークンはない。`39c6760` は中継経路で URL だけを設定すると、通知対象の障害時に `NTFY_INVALID_CONFIG` を記録し、ntfy への HTTP リクエストを行わない。メールが届いた場合は設定不備からの切替として扱う。実際の ntfy 送信失敗を示す `NTFY_POST_FAILED` からの切替と、`NTFY_SENT` 時のメール0件は未確認。
+
+承認済みの ntfy 試験仕様は、閲覧を制限したトピックと送信用トークンを前提とする。トークンを使わず URL のみで送信する構成を採用する場合は、本人が仕様変更を判断する。結合試験の再開には、本人と Codex が試験トピックの閲覧制限と送信・購読の許可範囲を確認し、採用した構成に対応する GAS 候補と ntfy 送信失敗の再現条件を確定することが必要。 [ntfy 通知の仕様](#ntfy-通知の仕様)
+
+試験時は本人が宛先メールアドレスの登録と送信権限を確認する。GAS からの認証拒否ではメール切替と Worker の HTTP 401 のログを、復旧では Discord 投稿と Worker の HTTP 200 のログを、同じ実行時刻で照合する。ntfy が成功するケースでは受信1件と新規メール0件を確認する。 [結合試験の手順](runbooks/verify-forwarding.md#メールによる最終通知の試験)
+
+2026-12-19、再開条件・設定一覧・共通の clasp 手順を反映した作業ツリーで、`python3 -B scripts/check_docs.py` は文書10件・共通参照15件で指摘0件、`git diff --check` は終了0。試験手順書のシェル25ブロックは `zsh -n` で構文を確認した。課題一覧から再開条件と試験手順をたどり、対象版の組み合わせ、`254a3d5` の3ファイルと `39c6760` の4ファイル、T7 の完了記録から本番反映記録への参照を照合した。試験 GAS への反映と結合試験は未確認。
+
 ### TASK-014 — 試験 Worker の Datadog ログ
 
 #### 初回実装の記録
 
-試験 Worker が返した HTTP ステータスを、メソッド、Worker URL のオリジン、環境タグとともに Datadog US1 へ送る。API キーは Worker の Secret `DD_API_KEY` から読み取る。ログ送信はバックグラウンドで行い、送信失敗時も中継の応答は維持する。 [Datadog の設定](configuration.md#worker-の-datadog-ログ設定)
+初回実装では、試験 Worker が返した HTTP ステータスを、メソッド、Worker URL のオリジン、環境タグとともに Datadog US1 へ送った。API キーは Worker の Secret `DD_API_KEY` から読み取り、ログ送信はバックグラウンドで行い、送信失敗時も中継の応答を維持した。現在のログ項目は[障害調査用ログの設計](#障害調査用ログの設計)を参照する。
 
-2026-12-19、ローカルで送信内容、キー未設定時の停止、送信失敗時の応答維持を確認した。Cloudflare の Workers ランタイムでも模擬送信先を使って `405`、`401`、`200` の応答を確認した。実際の Datadog での受信は本人の確認を待つ。 [Worker の Datadog ログの試験](runbooks/verify-forwarding.md#worker-の-datadog-ログの試験)
+2026-12-19、ローカルで送信内容、キー未設定時の停止、送信失敗時の応答維持を確認した。Cloudflare の Workers ランタイムでも模擬送信先を使って `405`、`401`、`200` の応答を確認した。実環境の結果は[障害調査用ログの実装と検証](#障害調査用ログの実装と検証)に記録した。
+
+TASK-013・TASK-014 の作業差分で `node --test tests/forwarding.test.cjs tests/relay.test.mjs` は54件合格。`python3 -B scripts/check_docs.py` は10文書・共通参照15件で指摘0件（終了コード0）。両課題の設定項目と合格条件をコードおよび模擬テストに照合した。
 
 #### 障害調査用ログの設計
 
@@ -349,9 +370,9 @@ TASK-014 だけのコミット対象では、同じコマンドで68件合格、
 
 ローカルの Workers ランタイムでも、互換日 `2025-09-01` と `2026-12-19` で正常投稿・認証拒否・メソッド拒否の各1件を確認した。従来の `redirect: "error"` は互換設定によって Datadog への最初のリクエストも失敗するため、`redirect: "manual"` で HTTP 3xx を送信失敗として扱う。模擬 Datadog の HTTP 307 を受けた場合も転送先へリダイレクトせず、GAS への HTTP 200 と Discord の投稿 ID を維持した。 [Cloudflare のリダイレクト互換設定](https://developers.cloudflare.com/workers/configuration/compatibility-flags/#reject-redirects-in-fetch)
 
-`python3 -B scripts/check_docs.py` は10文書・共通参照15件で指摘0件（終了コード0）。試験手順のタグ、認証拒否・正常投稿の合格条件、Datadog への送信失敗を確認する場所を実装と照合した。試験 Worker に反映した後の Datadog 受信は本人の確認を待つ。 [Worker の Datadog ログの試験](runbooks/verify-forwarding.md#worker-の-datadog-ログの試験)
+`python3 -B scripts/check_docs.py` は10文書・共通参照15件で指摘0件（終了コード0）。試験手順のタグ、認証拒否・正常投稿の合格条件、Datadog への送信失敗を確認する場所を実装と照合した。 [Worker の Datadog ログの試験](runbooks/verify-forwarding.md#worker-の-datadog-ログの試験)
 
-2026-12-19、試験 Worker 単体試験は本人確認で合格。GitHub Builds で `deploy/relay-test` の `c53a250` を試験 Worker `gmail-notifier-relay-test` に反映した（14:16 JST、デプロイ時の Version ID `64e6019a-7eb0-49b9-91a4-cdfbaaeacd61`）。本人は GET の HTTP `405` と、未登録だった `DD_API_KEY` を Secret に登録した後の Datadog 受信を確認した。試験 GAS からの認証拒否と正常投稿のログは結合試験で確認する。
+2026-12-19、試験 Worker 単体試験は本人確認で合格。GitHub Builds で `deploy/relay-test` の `c53a250` を試験 Worker `gmail-notifier-relay-test` に反映した（14:16 JST、デプロイ時の Version ID `64e6019a-7eb0-49b9-91a4-cdfbaaeacd61`）。本人は GET の HTTP `405` と、未登録だった `DD_API_KEY` を Secret に登録した後の Datadog 受信を確認した。試験 GAS からの認証拒否と正常投稿のログは[結合試験](#結合試験の対象版と再開条件)で確認する。
 
 #### TASK-013・TASK-014 のレビュー記録
 
@@ -361,4 +382,8 @@ TASK-014 だけのコミット対象では、同じコマンドで68件合格、
 
 2026-12-19、`4c702e3` に前回の修正を加えた作業ツリーを Claude CLI で再レビューした。重大な指摘0件、指摘3件のうち採用2件・一部採用1件。通常確認で見つけていなかった有効な所見2件は、上流の拒否の結果分類と、手動解除まで停止することの通知。送信中断時の予約は15分へ修正し、Google の公式仕様にある5秒の `timeoutSeconds` は維持した。TASK-014 は指摘なし。準備から照合まで約7分、CLI 実行4分54秒、CLI 推定費用は0.8263米ドル。 [UrlFetchApp の公式パラメータ](https://developers.google.com/apps-script/reference/url-fetch/url-fetch-app)
 
-通常確認で、ntfy の保存状態が壊れると通知が止まり続けるケースを再現した。不正な状態を定型コードで記録し、現在の障害の通知を再開するよう修正した。修正後のローカルテストは81件合格、失敗・スキップ0件。文書検査は10文書・共通参照15件で指摘0件（終了コード0）。
+通常確認で、ntfy の保存状態が壊れると通知が止まり続けるケースを再現した。不正な状態を定型コードで記録し、現在の障害の通知を再開するよう修正した。修正後のローカルテストは81件合格、失敗・スキップ0件。文書検査は10文書・共通参照15件で指摘0件（終了コード0）。メールによる最終通知は追加要件で、今回のレビュー対象は送信時点の仕様に基づく。
+
+2026-12-19、HEAD `39c6760` を基準とする作業ツリーの TASK-013・TASK-014 関連文書を Claude CLI で1回レビューした。指摘5件を採用し、重大な指摘は0件。通常確認に追加された有効な指摘3件は、中断後の再試験、再開条件の参照の統一、Datadog 受信の古い確認待ち記述。CLI 実行は1分06秒、入力確定から所見照合まで約2分、資料準備の所要時間は未計測。CLI 推定費用は0.3677米ドル。
+
+採用分を反映した作業ツリーで `python3 -B scripts/check_docs.py` は10文書・共通参照15件で指摘0件、`git diff --check` は終了0。試験手順書のシェル25ブロックの構文を確認した。URL のみで進める場合の認証仕様の判断と、結合試験は引き続き確認待ち。

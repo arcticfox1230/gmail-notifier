@@ -42,7 +42,7 @@ TZ=Asia/Tokyo date '+%Y-%m-%dT%H:%M:%S+09:00'
 
 ## 試験用 GAS に clasp で修正版を反映
 
-OAuth 認可、試験プロジェクトの指定、反映は本人が行う。Google 公式パッケージ `@google/clasp` の版を指定して起動する。反映版に対応するソースとマニフェストを照合し、`Code.gs` の先頭行で試験用のプロジェクト名と短縮コミット ID を確認できるようにする。 [Google の clasp 手順](https://developers.google.com/apps-script/guides/clasp) · [公式 CLI のコマンド](https://github.com/google/clasp)
+本人が各試験で指定したコミットの `src/` 一式を `gmail-notifier-test` に反映する。試験 GAS の15分トリガーを外し、実行中の処理とエディタでの同時編集がないことを確認する。途中で失敗した場合は、原因を確認してから再開する。 [Google の clasp 手順](https://developers.google.com/apps-script/guides/clasp) · [公式 CLI のコマンド](https://github.com/google/clasp)
 
 1. Mac のターミナルで Google 公式 CLI が `3.4.1` と表示されることを確認する。
 
@@ -50,7 +50,7 @@ OAuth 認可、試験プロジェクトの指定、反映は本人が行う。Go
 npx --yes --package=@google/clasp@3.4.1 -- clasp --version
 ```
 
-2. 試験受信用 Google アカウントで [Apps Script のユーザー設定](https://script.google.com/home/usersettings) を開き、Google Apps Script API を有効にする。clasp の `--user` で試験用の名前 `gmail-notifier-test` を指定する。認可画面で試験受信用のアカウントを選び、ログイン完了時にそのアカウントが表示されたことを確認する。clasp は認証情報をホームディレクトリに保存する。`No credentials found.` が出た場合は試験用の名前を指定してログインし、取得から再開する。 [clasp 3.4.1 の複数アカウント設定](https://github.com/google/clasp/tree/v3.4.1#multiple-user-support)
+2. clasp の `--user gmail-notifier-test` に紐付く試験受信用 Google アカウントと、そのアカウントでの Apps Script API の有効化を確認する。設定済みなら手順3に進む。未設定なら [Apps Script のユーザー設定](https://script.google.com/home/usersettings) で有効化し、次のコマンドで試験受信用のアカウントを選ぶ。ログイン完了時のアカウント表示を確認する。`No credentials found.` が出た場合も同じ名前でログインし、手順3から再開する。 [clasp 3.4.1 の複数アカウント設定](https://github.com/google/clasp/tree/v3.4.1#multiple-user-support)
 
 ```sh
 umask 077
@@ -60,37 +60,44 @@ umask 077
 npx --yes --package=@google/clasp@3.4.1 -- clasp --user gmail-notifier-test login
 ```
 
-3. 試験 GAS の歯車アイコン「プロジェクトの設定」でスクリプト ID を取得し、一時ディレクトリへそのプロジェクトのコードを取得する。以下の仮値だけを試験用の ID に置き換える。取得に失敗した場合は後続を止める。
+3. 試験 GAS の **プロジェクトの設定** でスクリプト ID を確認し、一時ディレクトリにコードを取得する。仮値を試験用の ID に置き換え、以下を同じターミナルで実行する。
 
 ```sh
 cd "$(mktemp -d /private/tmp/gmail-notifier-clasp.XXXXXXXX)"
 ```
 
 ```sh
-npx --yes --package=@google/clasp@3.4.1 -- clasp --user gmail-notifier-test clone-script '試験用のスクリプトID'
+npx --yes --package=@google/clasp@3.4.1 -- clasp --user gmail-notifier-test clone-script '試験用のスクリプトID' --rootDir src
+node -p 'require("./.clasp.json").scriptId'
 ```
 
-4. 取得したファイルが `Code.js`、本文整形のスクリプト、`appsscript.json` の3つであることを確認する。試験用の時間主導型トリガーを外してから、変更対象を取得済みのファイルへコピーする。本文整形のコピー例は `message.js` を取得した場合を示す。保存先には取得時の大文字・小文字を含めたファイル名を使う。元の GAS プロジェクトを同時に編集している場合は、反映前に止めて取得状態を照合する。
+4. 表示した ID が試験 GAS と一致したら、仮値を試験対象の短縮コミット ID に置き換える。対象コミットの `src/` を確認し、取得したコードを退避してから、そのコミットのソースとマニフェストを展開する。
 
 ```sh
-cp /Users/ykawamata/Development/gmail-notifier/src/Message.gs ./message.js
+gnm_release='試験対象の短縮コミットID'
+git -C /Users/ykawamata/Development/gmail-notifier ls-tree --name-only "${gnm_release}:src"
 ```
 
-3ファイルを試験対象のコミットとそろえ、`Code.js` に識別コメントを付ける。`760dd8c` は例。別の版を反映するときは `gnm_release` にその短縮コミット ID を指定する。
+```sh
+git -C /Users/ykawamata/Development/gmail-notifier archive --format=tar --output="$PWD/gmail-notifier-${gnm_release}.tar" "$gnm_release" src &&
+  mv src initial-src &&
+  tar -xf "gmail-notifier-${gnm_release}.tar"
+```
+
+5. `Code.gs` の先頭に識別コメントを付け、反映対象が手順4で確認したファイルと一致するか確認する。例えば `254a3d5` は3ファイル、`39c6760` は `Notification.gs` を含む4ファイル。
 
 ```sh
-gnm_release=760dd8c
 {
   printf '// gmail-notifier-test | commit %s\n' "$gnm_release" &&
     git -C /Users/ykawamata/Development/gmail-notifier show "${gnm_release}:src/Code.gs"
-} > Code.js.tmp && mv Code.js.tmp Code.js
+} > src/Code.gs.tmp && mv src/Code.gs.tmp src/Code.gs
 ```
 
 ```sh
 npx --yes --package=@google/clasp@3.4.1 -- clasp --user gmail-notifier-test show-file-status
 ```
 
-5. 対象が上記の3ファイルだけなら反映する。反映後、試験 GAS エディタのプロジェクト名と `Code.gs` の先頭の識別コメントを照合し、`inspectPendingMail` を実行する。失敗時は定型コードと件数を共有し、OAuth ファイルの内容、Webhook URL、エディタに表示された実データは共有しない。
+6. 反映対象が一致したら `push` を実行する。`Pushed` のファイル数が手順4の一覧と一致し、試験 GAS エディタのプロジェクト名と `Code.gs` 先頭の短縮コミット ID を確認できれば反映完了。次に行う操作は各試験の手順に従う。
 
 ```sh
 npx --yes --package=@google/clasp@3.4.1 -- clasp --user gmail-notifier-test push
@@ -163,58 +170,7 @@ pbcopy < /Users/ykawamata/Development/gmail-notifier/src/Code.gs
 
 ## T7 引用除外と TASK-008 空一覧の確認
 
-試験用の `gmail-notifier-test`、受信用 Gmail、試験 Discord チャンネルを使い、本人が反映と試験メールの送信を行う。試験 GAS の15分トリガーを外し、実行中の処理が終わってから作業する。GAS の設定画面で試験用のスクリプト ID を確認する。
-
-Mac のターミナルで試験用の作業ディレクトリを作成し、試験 GAS を取得する。以下の `試験GASのスクリプトID` と `案内された検証版の短縮ID` は作業時の値に置き換える。
-
-```sh
-cd "$(mktemp -d /private/tmp/gmail-notifier-t7.XXXXXXXX)"
-```
-
-```sh
-npx --yes --package=@google/clasp@3.4.1 -- clasp --user gmail-notifier-test clone-script '試験GASのスクリプトID' --rootDir src
-```
-
-```sh
-node -p 'require("./.clasp.json").scriptId'
-```
-
-表示した ID が試験 GAS の ID と一致したら、同じターミナルで次を実行する。
-
-```sh
-gnm_release='案内された検証版の短縮ID'
-```
-
-```sh
-mv src initial-src
-```
-
-```sh
-git -C /Users/ykawamata/Development/gmail-notifier archive --format=tar --output="$PWD/gmail-notifier-${gnm_release}.tar" "$gnm_release" src
-```
-
-```sh
-tar -xf "gmail-notifier-${gnm_release}.tar"
-```
-
-```sh
-{
-  printf '// gmail-notifier-test | commit %s\n' "$gnm_release" &&
-    git -C /Users/ykawamata/Development/gmail-notifier show "${gnm_release}:src/Code.gs"
-} > src/Code.gs.tmp && mv src/Code.gs.tmp src/Code.gs
-```
-
-```sh
-npx --yes --package=@google/clasp@3.4.1 -- clasp --user gmail-notifier-test show-file-status
-```
-
-対象が反映版の `src/` にあるファイルと一致したら反映する。TASK-013 を含む版は `Code.gs`、`Message.gs`、`Notification.gs`、`appsscript.json` の4ファイルで、それ以前の版は `Notification.gs` を除く3ファイル。
-
-```sh
-npx --yes --package=@google/clasp@3.4.1 -- clasp --user gmail-notifier-test push
-```
-
-`Pushed` のファイル数と試験用 `Code.gs` の先頭行の短縮コミット ID を照合する。試験側の `PENDING_LABEL`、`SENT_LABEL`、`ALLOWED_SENDERS`、`START_AT` と試験用 Webhook を確認してから、次の順に実行する。 [Script Properties](../configuration.md#script-properties)
+試験用の `gmail-notifier-test`、受信用 Gmail、試験 Discord チャンネルを使い、本人が反映と試験メールの送信を行う。[共通の clasp 手順](#試験用-gas-に-clasp-で修正版を反映)で指定版を反映する。試験側の `PENDING_LABEL`、`SENT_LABEL`、`ALLOWED_SENDERS`、`START_AT` と試験用 `DISCORD_WEBHOOK_URL` を確認してから、次の順に実行する。 [Script Properties](../configuration.md#script-properties)
 
 1. **TASK-008**。試験用「送信待ち」が0件のときに `forwardPendingMail` を1回実行する。`sent: 0`、`skipped: 0`、`failed: 0`、`postAttempts: 0` で正常終了し、投稿とラベル更新が0件なら合格とする。
 2. **T7 の返信**。試験受信用 Gmail から許可リストに登録した別の送信元へ、本文が `返信元だけの確認文` の架空メールを送る。送信元の Gmail で返信を開き、`今回の返信だけを表示` と追記して試験受信用 Gmail に返信する。元の引用は Gmail が作った状態で送る。
@@ -226,28 +182,39 @@ npx --yes --package=@google/clasp@3.4.1 -- clasp --user gmail-notifier-test push
 
 ## ntfy 通知の試験
 
-試験 GAS の15分トリガーを外し、実行中の処理がないことを確認する。試験用の Worker、GAS、Discord と、本人が購読する非公開の ntfy トピックを使う。通常の中継が動作する設定を確認し、`NTFY_TOPIC_URL` と `NTFY_ACCESS_TOKEN` を試験 GAS の Script Properties に追加する。`NTFY_ENVIRONMENT` は未設定または `test` とする。 [Script Properties](../configuration.md#script-properties)
-
-1. 下記のコマンドで検証したコミットから `relay/worker.mjs` をコピーし、対象 Worker の **Edit code** で貼り付けて **Deploy** する。同じコミットの `src/` を試験 GAS へ反映し、`Pushed 4 files` と `Code.gs` の識別コメントを確認する。 [clasp でソースを反映](#t7-引用除外と-task-008-空一覧の確認)
-2. 架空メール1通だけを試験用「送信待ち」にし、`inspectPendingMail` の `prepared: 1`、`failed: 0` を確認する。正しい中継トークンを復元できる状態で、GAS の `DISCORD_RELAY_TOKEN` を `openssl rand -hex 32` で生成した別の値に一時変更し、`forwardPendingMail` を1回実行する。
-3. ntfy に1件届き、Discord 受信通知が届いていない可能性、`Worker auth`、`GAS RELAY_AUTH_REJECTED`、HTTP `401` が分かることを確認する。Discord の投稿は0件で、Gmail は「送信待ち」のまま。ntfy 本文にはメール内容やトークンを含まない。
-4. 直後に `forwardPendingMail` をもう1回実行し、`webhook_blocked` と `postAttempts: 0` を確認する。ntfy が増えなければ、同じ状態の通知抑制を確認できた。
-5. 試験 GAS の中継トークンを元に戻し、`resumeDiscordWebhook` を実行する。`unblocked` を確認してから `forwardPendingMail` を1回実行する。Discord に1件届き、`confirmedPosts: 1`、`sent: 1`、`failed: 0`、Gmail が「送信済み」なら復旧は合格。ntfy は増えない。 `502` などで結果不明の場合は再実行前に Discord と Gmail を照合する。
+ntfy での受信と通知抑制は、[結合試験の設定と操作](#メールによる最終通知の試験)に従って確認する。[結合試験の再開条件](../mvp-plan.md#結合試験の対象版と再開条件)がそろうまで、試験操作は保留する。
 
 Discord と Cloudflare の数値コード、60分後の再通知、ntfy 送信失敗後の15分間隔はローカルの模擬応答と時刻で検証する。
 
-```sh
-gnm_release='検証する短縮コミットID'
-git -C /Users/ykawamata/Development/gmail-notifier show "${gnm_release}:relay/worker.mjs" | pbcopy
-```
-
 ## メールによる最終通知の試験
 
-試験 Worker・試験 GAS・非公開の試験 ntfy トピックを使う。Worker は TASK-013 の診断ヘッダーを含む `c53a250` の `relay/worker.mjs` と同じコードを使う。試験 GAS の15分トリガーを外し、実行が終了していることを確認する。
+TASK-013 と TASK-014 を同じ試験で確認する。試験 Worker `gmail-notifier-relay-test` は反映済みの `c53a250` を使う。試験 GAS `gmail-notifier-test` の候補は `39c6760` で、反映状況は未確認。[結合試験の再開条件](../mvp-plan.md#結合試験の対象版と再開条件)がすべてそろったら、本人が試験 Discord と閲覧制限を確認済みの試験 ntfy トピックを使って操作する。
 
-1. 候補コミットの `src/` を試験 GAS に反映する。`clasp push` が4ファイルを転送し、試験 GAS の `Code.gs` 先頭の短縮コミット ID が一致すれば反映完了。試験 GAS のエディタで `inspectPendingMail` を手動実行し、メール送信の新しい権限を求められたらトリガーを所有する試験用 Google アカウントで承認する。 [clasp で候補コミットを反映](#t7-引用除外と-task-008-空一覧の確認) · [インストール型トリガーの実行アカウント](https://developers.google.com/apps-script/guides/triggers/installable#restrictions)
-2. GAS の **プロジェクトの設定 → スクリプト プロパティ** で、`FALLBACK_EMAIL_TO` に監視対象とは別の試験用受信箱1件を登録する。試験 Gmail で「送信待ち」を付けるフィルタの **含む** に `-subject:GMAILNOTIFIERALERT` を追加する。既存条件とラベル設定を確認し、障害通知メールの送信元が `ALLOWED_SENDERS` に入っていないことを確認する。 [設定項目](../configuration.md#script-properties) · [Gmail の検索演算子](https://support.google.com/mail/answer/7190?hl=ja)
-3. 架空メールを1通だけ試験用の「送信待ち」にし、正しい値を復元できる状態で `DISCORD_RELAY_TOKEN` と `NTFY_ACCESS_TOKEN` の**試験用 GAS 側の値だけ**を一時的に不一致にする。次のコマンドで別々の試験値を生成する。
+### 結合試験で使うスクリプト プロパティ
+
+試験 GAS の **プロジェクトの設定 → スクリプト プロパティ** で、下表の項目を照合する。中継の疎通は従来の試験で確認済み。試験 GAS の現在の設定は、結合試験の前に本人が照合する。`DISCORD_RETRY_UNTIL_MS` と `NTFY_FORWARDING_NOTICE` などの実行状態は GAS が管理する。 [設定値の定義](../configuration.md#script-properties)
+
+| 設定名 | 要否 | 値の入手元と確認状況 |
+| --- | --- | --- |
+| `DISCORD_RELAY_URL` | 必須 | 反映済みの試験 Worker の HTTPS URL。試験 GAS の登録先を照合する。 |
+| `DISCORD_RELAY_TOKEN` | 必須 | 試験 Worker に登録した同名の Secret と同じ値。本人が復元できることを確認する。 |
+| `DISCORD_WEBHOOK_URL` | 中継時は登録不要 | 試験用 Webhook URL は Worker の Secret。試験 GAS からは外す。 |
+| `ALLOWED_SENDERS` | 必須 | 架空メールを送る試験用の送信元。Gmail フィルタと照合する。 |
+| `PENDING_LABEL`、`SENT_LABEL` | 必須 | 試験 Gmail に作成済みの「送信待ち」と「送信済み」。互いに別のラベルか確認する。 |
+| `START_AT` | 必須 | 本人が決める試験の開始日時。試験メールの受信より前であることを確認する。 |
+| `NTFY_TOPIC_URL` | ntfy 試験に必須 | 本人が把握している URL。送信・購読の許可範囲と試験 GAS への登録は未確認。 |
+| `NTFY_ACCESS_TOKEN` | `39c6760` で ntfy を使う場合は必須 | 現状トークンなし。対応する試験版と認証条件の確定を待つ。 |
+| `NTFY_ENVIRONMENT` | 任意 | 試験は `test`。未設定でも `test` になる。 |
+| `FALLBACK_EMAIL_TO` | メール切替試験に必須 | 障害通知の宛先メールアドレス。監視対象の Gmail アカウントとは別のアカウントのアドレス1件を本人が登録する。登録は未確認。 |
+| `DISCORD_MENTION_USER_ID` | 任意 | メンションを確認する場合は本人の Discord ユーザー ID。未設定でも結合試験は可能。 |
+
+`[GMAILNOTIFIERALERT]` は、障害通知メールの固定件名マーカー。障害通知のコピーが監視対象の Gmail に届いても「送信待ち」を付けないよう、試験 Gmail のフィルタで除外する。GAS 自身もこのマーカーを含む件名を転送対象から外す。
+
+### 結合試験の操作と合格条件
+
+1. Worker の反映版が `c53a250` であることを照合し、[Datadog のログ設定](#worker-の-datadog-ログの試験)を確認する。試験 GAS の15分トリガーを外し、実行が終了してから、[共通の clasp 手順](#試験用-gas-に-clasp-で修正版を反映)で確定した GAS 候補を反映する。`39c6760` を使う場合は `Pushed 4 files` と `Code.gs` 先頭の `39c6760` を確認する。
+2. 上の表に従ってスクリプト プロパティを照合する。試験 Gmail で「送信待ち」を付けるフィルタの **含む** に `-subject:GMAILNOTIFIERALERT` を追加し、既存の条件とラベル設定を確認する。障害通知メールの送信元は `ALLOWED_SENDERS` から外す。架空メール1通だけを試験用「送信待ち」にし、`inspectPendingMail` を手動実行する。メール送信権限 `script.send_mail` を求められたら、トリガーを所有する試験用 Google アカウントで承認する。`prepared: 1`、`failed: 0` を確認して次へ進む。 [Gmail の検索演算子](https://support.google.com/mail/answer/7190?hl=ja) · [トリガーの実行アカウント](https://developers.google.com/apps-script/guides/triggers/installable#restrictions)
+3. 正しい値を復元できることを確認し、試験 GAS の `DISCORD_RELAY_TOKEN` を次のコマンドで生成した別の値に変える。ntfy は確定した試験条件で HTTP 送信が失敗する状態にする。トークンを使う試験で、試験トピックへの送信権限を持つ正しいトークンが確認できている場合に限り、2番目のコマンドで生成した値を試験 GAS の `NTFY_ACCESS_TOKEN` に一時設定する。URL のみの場合は、確定した再現条件に従う。
 
 ```sh
 openssl rand -hex 32
@@ -257,15 +224,20 @@ openssl rand -hex 32
 printf 'tk_%s\n' "$(openssl rand -hex 24)"
 ```
 
-4. `forwardPendingMail` を1回実行する。GAS に `RELAY_AUTH_REJECTED`、`NTFY_POST_FAILED` と `FALLBACK_EMAIL_SENT` があり、指定した受信箱に件名 `[GMAILNOTIFIERALERT] Discord 転送障害` のメールが1通届けば切替は合格。メール本文に Worker の `auth`、HTTP `401` と ntfy の失敗が分かり、架空メールの件名・本文やトークンを含まないことを確認する。直後に再実行し、`webhook_blocked` と `postAttempts: 0` を確認する。新しい通知メールがなく、Discord の投稿0件と元の「送信待ち」が維持されれば抑制も合格。
-5. 両方のトークンを正しい試験値へ戻し、`resumeDiscordWebhook` を実行する。`unblocked` の後に `forwardPendingMail` を実行し、架空メールが試験 Discord に1件だけ届き、Gmail が「送信済み」になれば復旧は合格。
-6. 別の架空メール1通で、今度は `DISCORD_RELAY_TOKEN` だけを不一致にして `forwardPendingMail` を実行する。GAS に `NTFY_SENT` があり、試験 ntfy に1件届いてメールが増えなければ合格。正しい中継トークンを戻し、手順5で復旧する。
+4. **認証拒否とメール切替。** `forwardPendingMail` を1回実行し、実行時刻（JST）を控える。GAS の `RELAY_AUTH_REJECTED`、`NTFY_POST_FAILED`、`FALLBACK_EMAIL_SENT` と、宛先に件名 `[GMAILNOTIFIERALERT] Discord 転送障害` のメール1件を確認する。メールに Worker の `auth`、HTTP 401、ntfy の失敗コードがあり、架空メールの件名・本文やトークンが含まれないことを確認する。同じ実行時刻の Datadog に Worker の `POST`・HTTP 401・`warn`・`auth` が1件あり、Discord は0件で Gmail は「送信待ち」のままなら合格。`NTFY_INVALID_CONFIG` が出た場合は、設定不備として記録し、この試験を中断する。
+5. **メールの重複抑制。** 直後に再実行し、`webhook_blocked`、`postAttempts: 0`、新規メール0件、Discord 投稿0件、元の「送信待ち」の維持を確認する。
+6. **復旧と正常投稿。** 試験 GAS の中継トークンと ntfy 設定を元に戻す。対象の架空メールが Discord で未投稿であることを確認し、`resumeDiscordWebhook` で `unblocked` を確認してから `forwardPendingMail` を1回実行する。同じ実行時刻の Datadog に Worker の `POST`・HTTP 200・`info`・`posted` が1件あり、GAS で `sent: 1`、`confirmedPosts: 1`、`failed: 0`、Discord で投稿1件、Gmail で「送信済み」、新規の ntfy とメールが各0件なら復旧は合格。
+7. **ntfy 成功時のメール抑制。** 別の架空メール1通だけを「送信待ち」にし、試験 GAS の `DISCORD_RELAY_TOKEN` だけを不一致にして `forwardPendingMail` を1回実行する。GAS の `NTFY_SENT`、試験 ntfy の受信1件、障害通知メール0件、Discord 投稿0件、元の「送信待ち」の維持を確認する。ntfy 通知には Discord に届いていない可能性、`Worker auth`、`GAS RELAY_AUTH_REJECTED`、HTTP 401 があり、メール内容やトークンを含まないことを確認する。直後の再実行で `webhook_blocked`、`postAttempts: 0`、新規の ntfy とメールが各0件なら同じ状態での抑制も合格。手順6で復旧する。
 
-60分後のメール再通知、メール失敗後の15分間隔、通知メールの再転送防止はローカルの模擬応答で確認する。実機で確認が終わったら試験トリガーを再開する。実行の成否を共有する場合は件数と定型コードを使う。
+手順4で中断し、`RELAY_AUTH_REJECTED` が記録されている場合は、手順6で送信経路を復旧し、元の架空メールが「送信済み」になったことを確認する。停止解除だけでは通知の抑制状態は解消しない。設定不備を解消し、再開条件を満たした時点で、別の架空メール1通を用意して手順2から再試験する。
+
+Datadog の Logs では `service:gmail-notifier-relay env:test version:c53a250` と各 GAS 実行時刻で絞る。401 は `@http.method:POST @http.status_code:401 status:warn @error.kind:auth`、200 は `@http.method:POST @http.status_code:200 status:info @relay.outcome:posted` で確認する。各ログにメール内容や認証情報が含まれないことを確認する。見つからない場合は Worker の版とタグを照合し、Cloudflare の Workers Logs で `datadog_log_delivery` を確認する。
+
+60分後のメール再通知、メール失敗後の15分間隔、通知メールの再転送防止はローカルの模擬応答で確認する。投稿の成否が不明なら、再実行の前に Discord の投稿と Gmail のラベルを照合する。試験途中で中断した場合は試験用の値を復元し、未送信と停止の状態を確認するまでトリガーを停止したままにする。確認が終わったら試験トリガーを再開し、版・時刻・件数・定型コード・合否を案件記録に残す。
 
 ## Worker の Datadog ログの試験
 
-検証したコミットの `relay/worker.mjs` を試験 Worker に反映する。Worker の **Settings → Runtime variables and secrets** に `DD_API_KEY` を **Secret**、`APP_VERSION` を短縮コミット ID の通常変数として登録する。`DD_ENV` は未設定または `test` とする。Workers Logs ではカスタムログの保存を有効にし、Invocation Logs を無効にする。 [Datadog の設定](../configuration.md#worker-の-datadog-ログ設定)
+試験 Worker 単体で、Worker 自身が送るログの到達を確認する手順。試験 Worker `c53a250` での単体確認は合格済み。結合試験で同じ版を使う場合は設定だけを照合する。Worker の **Settings → Runtime variables and secrets** で、`DD_API_KEY` が **Secret**、`APP_VERSION` が Worker の短縮コミット ID を値に持つ通常変数、`DD_ENV` が未設定または `test` であることを確認する。Workers Logs ではカスタムログの保存を有効にし、Invocation Logs を無効にする。 [Datadog の設定](../configuration.md#worker-の-datadog-ログ設定) · [Worker 単体の合格記録](../mvp-plan.md#障害調査用ログの実装と検証)
 
 下記のコマンドの URL を試験 Worker のルート URL に置き換えて1回実行し、HTTP `405` を確認する。
 
@@ -275,12 +247,10 @@ curl -sS -o /dev/null -w 'HTTP %{http_code}\n' 'https://試験Workerのホスト
 
 Datadog の Logs で `service:gmail-notifier-relay env:test` に `version` と実行時刻を加えて絞る。メソッド `GET`、HTTP `405`、`error.kind` が `method` のログが1件あり、Discord の投稿が増えなければ到達確認は合格。
 
-中継を設定済みの試験 GAS で定期トリガーを外し、架空メール1通を「送信待ち」にする。現在の中継トークンを復元できることを確認し、GAS の `DISCORD_RELAY_TOKEN` を `openssl rand -hex 32` で生成した別の値に一時変更して `forwardPendingMail` を1回実行する。Datadog で `401`・`warn`・`auth` が1件あり、Discord の投稿は0件でメールが「送信待ち」のままなら合格。
-
-正しい中継トークンを戻し、`resumeDiscordWebhook` の `unblocked` を確認してから `forwardPendingMail` を1回実行する。Datadog に `200`・`info`・`posted` が1件あり、Discord の投稿が1件で Gmail が「送信済み」になれば合格。両方のログにメール内容や認証情報が含まれていないことを確認する。Datadog に届かない場合は Cloudflare の Workers Logs で `datadog_log_delivery` を確認する。 [Datadog の Logs API](https://docs.datadoghq.com/api/latest/logs/)
+試験 GAS からの HTTP 401 と HTTP 200 のログは、[結合試験の操作と合格条件](#結合試験の操作と合格条件)に従って確認する。 [Datadog の Logs API](https://docs.datadoghq.com/api/latest/logs/)
 
 ## 結果の共有と中断
 
-共有するのは試験識別子、対象コミット、実行時刻（日本時間）、T1〜T4 各項目の投稿件数・ラベルの確認結果・判定。失敗時は GAS の定型コードと、表示された場合は HTTP 状態を添える。Webhook URL、元メール、投稿本文、プロパティ一覧、実行ログ全体は共有しない。
+共有するのは試験識別子、対象コミット、実行時刻（日本時間）、投稿・通知の件数、ラベルの確認結果、合否。結合試験では Worker と GAS のコミットと、同じ実行時刻で照合した Datadog の件数・HTTP ステータスも添える。失敗時は取得できた定型コードを記す。Webhook URL、元メール、投稿本文、プロパティ一覧、実行ログ全体は共有しない。
 
 意図しない投稿、権限の相違、本文や秘密情報のログ混入があれば、試験トリガーを外し、手動実行も止める。T3 で架空の URL を設定したまま中断した場合は、試験用 URL を GAS に直接復元するか、停止した状態で次の判断を待つ。発生事象と停止・復旧の結果は該当課題に記録する。
