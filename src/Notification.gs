@@ -76,8 +76,7 @@ function notifyForwardingSafely_(properties, values, result) {
     state.nextAttemptAt = now + NOTICE_RETRY_MS_;
     state.deliveryPending = true;
     properties.setProperty(FORWARDING_NOTICE_PROPERTY_, JSON.stringify(state));
-    const validTopicUrl = /^https:\/\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?\/[a-z0-9_-]{1,64}$/i.test(url);
-    const ntfy = validTopicUrl ? postPublicNtfyNotice_(url) : {
+    const ntfy = validNtfyTopicUrl_(url) ? postPublicNtfyNotice_(url) : {
       code: 'NTFY_INVALID_CONFIG', httpStatus: null,
     };
     const sent = ntfy.code === 'NTFY_SENT';
@@ -92,6 +91,10 @@ function notifyForwardingSafely_(properties, values, result) {
   } catch (_) {
     logNotice_('NTFY_NOTICE_STATE_FAILED');
   }
+}
+
+function validNtfyTopicUrl_(url) {
+  return /^https:\/\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?\/[a-z0-9_-]{1,64}$/i.test(url);
 }
 
 function postPublicNtfyNotice_(url) {

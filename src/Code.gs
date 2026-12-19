@@ -28,6 +28,36 @@ function inspectPendingMail() {
   runPendingMail_(true);
 }
 
+/** スクリプト プロパティの設定値を公開せず、未設定と形式不正のキーをまとめて確認する。 */
+function inspectScriptProperties() {
+  let report;
+  try {
+    const values = PropertiesService.getScriptProperties().getProperties();
+    const { issues, route } = parseForwardingConfig_(values);
+    if (values.NTFY_TOPIC_URL?.trim() && !validNtfyTopicUrl_(values.NTFY_TOPIC_URL.trim())) {
+      issues.push({ key: 'NTFY_TOPIC_URL', status: 'invalid' });
+    }
+    if (values.NTFY_ENVIRONMENT?.trim() && !['test', 'main', 'general'].includes(values.NTFY_ENVIRONMENT.trim())) {
+      issues.push({ key: 'NTFY_ENVIRONMENT', status: 'invalid' });
+    }
+    if (values.FALLBACK_EMAIL_TO?.trim() && !normalizeAddress_(values.FALLBACK_EMAIL_TO)) {
+      issues.push({ key: 'FALLBACK_EMAIL_TO', status: 'invalid' });
+    }
+    report = {
+      event: 'script_properties_inspection',
+      status: issues.length ? 'issues_found' : 'ok',
+      route,
+      missing: issues.filter(issue => issue.status === 'missing').map(issue => issue.key),
+      invalid: issues.filter(issue => issue.status === 'invalid').map(issue => issue.key),
+    };
+  } catch (_) {
+    console.error(JSON.stringify({ event: 'script_properties_inspection', status: 'failed' }));
+    throw new Error('SCRIPT_PROPERTIES_INSPECTION_FAILED');
+  }
+  console.info(JSON.stringify(report));
+  return report;
+}
+
 /** 権限を修正した後、現在の送信経路の停止状態を手動で解除する。 */
 function resumeDiscordWebhook() {
   const event = 'discord_webhook_resume';
@@ -171,27 +201,42 @@ function forwardLocked_(inspectOnly, properties, values) {
 }
 
 function readConfig_(values) {
+  const { config, issues } = parseForwardingConfig_(values);
+  if (issues.length) {
+    throw new ForwardingFailure_('configuration', issues[0].code);
+  }
+  return config;
+}
+
+function parseForwardingConfig_(values) {
+  const issues = [];
+  const invalidProperty = (key, value, code) => {
+    issues.push({ key, status: value ? 'invalid' : 'missing', code });
+  };
   const relayUrl = (values.DISCORD_RELAY_URL || '').trim();
   const relayToken = (values.DISCORD_RELAY_TOKEN || '').trim();
   const webhook = (values.DISCORD_WEBHOOK_URL || '').trim();
-  if (relayUrl || relayToken) {
-    if (!/^https:\/\/[a-z0-9]+(?:-[a-z0-9]+)*\.[a-z0-9]+(?:-[a-z0-9]+)*\.workers\.dev\/?$/.test(relayUrl) ||
-        !/^[a-f0-9]{64}$/.test(relayToken)) {
-      throw new ForwardingFailure_('configuration', 'INVALID_DISCORD_RELAY_CONFIG');
+  const route = relayUrl || relayToken ? 'relay' : webhook ? 'direct' : 'unconfigured';
+  if (route === 'relay') {
+    if (!/^https:\/\/[a-z0-9]+(?:-[a-z0-9]+)*\.[a-z0-9]+(?:-[a-z0-9]+)*\.workers\.dev\/?$/.test(relayUrl)) {
+      invalidProperty('DISCORD_RELAY_URL', relayUrl, 'INVALID_DISCORD_RELAY_CONFIG');
+    }
+    if (!/^[a-f0-9]{64}$/.test(relayToken)) {
+      invalidProperty('DISCORD_RELAY_TOKEN', relayToken, 'INVALID_DISCORD_RELAY_CONFIG');
     }
   } else if (!/^https:\/\/discord\.com\/api\/(?:v[0-9]+\/)?webhooks\/[0-9]+\/[A-Za-z0-9_-]+$/.test(webhook)) {
-    throw new ForwardingFailure_('configuration', 'INVALID_DISCORD_WEBHOOK_URL');
+    invalidProperty('DISCORD_WEBHOOK_URL', webhook, 'INVALID_DISCORD_WEBHOOK_URL');
   }
 
   const mentionUserId = (values.DISCORD_MENTION_USER_ID || '').trim();
   if (mentionUserId && (!/^[1-9]\d{0,19}$/.test(mentionUserId) ||
       (mentionUserId.length === 20 && mentionUserId > '18446744073709551615'))) {
-    throw new ForwardingFailure_('configuration', 'INVALID_DISCORD_MENTION_USER_ID');
+    invalidProperty('DISCORD_MENTION_USER_ID', mentionUserId, 'INVALID_DISCORD_MENTION_USER_ID');
   }
 
   const senders = (values.ALLOWED_SENDERS || '').split(',').map(normalizeAddress_);
   if (senders.some(address => !address)) {
-    throw new ForwardingFailure_('configuration', 'INVALID_ALLOWED_SENDERS');
+    invalidProperty('ALLOWED_SENDERS', (values.ALLOWED_SENDERS || '').trim(), 'INVALID_ALLOWED_SENDERS');
   }
 
   const start = (values.START_AT || '').trim();
@@ -201,16 +246,21 @@ function readConfig_(values) {
   if (!/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:Z|[+-]\d{2}:\d{2})$/.test(start) ||
       !Number.isFinite(startAt) || !Number.isFinite(calendarDate.getTime()) ||
       calendarDate.toISOString().slice(0, 10) !== day) {
-    throw new ForwardingFailure_('configuration', 'INVALID_START_AT');
+    invalidProperty('START_AT', start, 'INVALID_START_AT');
   }
 
   const pendingLabel = (values.PENDING_LABEL || '').trim();
   const sentLabel = (values.SENT_LABEL || '').trim();
-  if (!pendingLabel || !sentLabel || pendingLabel === sentLabel) {
-    throw new ForwardingFailure_('configuration', 'INVALID_LABEL_NAMES');
+  if (!pendingLabel || pendingLabel === sentLabel) {
+    invalidProperty('PENDING_LABEL', pendingLabel, 'INVALID_LABEL_NAMES');
   }
+  if (!sentLabel || pendingLabel === sentLabel) {
+    invalidProperty('SENT_LABEL', sentLabel, 'INVALID_LABEL_NAMES');
+  }
+
   const endpoint = relayUrl ? relayUrl.replace(/\/$/, '') : webhook;
-  return { endpoint, relayToken, mentionUserId, senders: new Set(senders), startAt, pendingLabel, sentLabel };
+  const config = { endpoint, relayToken, mentionUserId, senders: new Set(senders), startAt, pendingLabel, sentLabel };
+  return { config, issues, route };
 }
 
 function resolveLabels_(config) {
