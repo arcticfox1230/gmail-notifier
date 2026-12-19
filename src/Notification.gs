@@ -2,7 +2,9 @@ const FORWARDING_NOTICE_PROPERTY_ = 'NTFY_FORWARDING_NOTICE';
 const NOTICE_REPEAT_MS_ = 60 * 60 * 1000;
 const NOTICE_RETRY_MS_ = 15 * 60 * 1000;
 const NOTICE_TIMEOUT_SECONDS_ = 5;
-const NOTICE_LIMIT_BYTES_ = 4096;
+const NTFY_PUBLIC_TITLE_ = '通知の確認';
+const NTFY_PUBLIC_MESSAGE_ = '通知が一部届いていない可能性があります。通常の確認先で状況を確認してください。';
+const FALLBACK_DIAGNOSTICS_LIMIT_BYTES_ = 4096;
 const FALLBACK_EMAIL_SUBJECT_MARKER_ = '[GMAILNOTIFIERALERT]';
 
 function relayResponseError_(headers, status) {
@@ -33,8 +35,7 @@ function relayResponseError_(headers, status) {
 
 function notifyForwardingSafely_(properties, values, result) {
   const url = (values.NTFY_TOPIC_URL || '').trim();
-  const token = (values.NTFY_ACCESS_TOKEN || '').trim();
-  if ((!url && !token) || (!values.DISCORD_RELAY_URL?.trim() && !values.DISCORD_RELAY_TOKEN?.trim())) return;
+  if (!url || (!values.DISCORD_RELAY_URL?.trim() && !values.DISCORD_RELAY_TOKEN?.trim())) return;
 
   try {
     const failures = (result.failures || []).filter(failure => failure.stage !== 'gmail_label_update');
@@ -48,17 +49,13 @@ function notifyForwardingSafely_(properties, values, result) {
       (result.status !== 'rate_limit_wait' || result.waitReason === 'http_429');
     if (!failures.length && (!sameWait || !state.message)) return;
 
-    const environmentKey = (values.NTFY_ENVIRONMENT || 'test').trim();
-    const environments = { test: '試験', main: 'メイン', general: '汎用' };
-    const environment = Object.prototype.hasOwnProperty.call(environments, environmentKey)
-      ? environments[environmentKey] : null;
-    const ntfyConfigured = environment &&
-      /^https:\/\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?\/[a-z0-9_-]{1,64}$/i.test(url) &&
-      /^[A-Za-z0-9_-]{1,256}$/.test(token);
-
     const now = Date.now();
     if (failures.length) {
-      state.message = forwardingNoticeMessage_(failures, environment || '環境設定不明', now);
+      const environmentKey = (values.NTFY_ENVIRONMENT || 'test').trim();
+      const environments = { test: '試験', main: 'メイン', general: '汎用' };
+      const environment = Object.prototype.hasOwnProperty.call(environments, environmentKey)
+        ? environments[environmentKey] : '環境設定不明';
+      state.message = fallbackEmailDiagnostics_(failures, environment, now);
       state.activeKinds = Array.from(new Set(failures.map(failure =>
         [failure.stage, failure.code, failure.httpStatus, failure.relayError?.workerCode, failure.relayError?.origin].join('/'))));
       if (failures.some(failure => failure.httpStatus === 429 && failure.rateLimit?.persisted)) {
@@ -79,7 +76,8 @@ function notifyForwardingSafely_(properties, values, result) {
     state.nextAttemptAt = now + NOTICE_RETRY_MS_;
     state.deliveryPending = true;
     properties.setProperty(FORWARDING_NOTICE_PROPERTY_, JSON.stringify(state));
-    const ntfy = ntfyConfigured ? postNtfyNotice_(url, token, state.message) : {
+    const validTopicUrl = /^https:\/\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?\/[a-z0-9_-]{1,64}$/i.test(url);
+    const ntfy = validTopicUrl ? postPublicNtfyNotice_(url) : {
       code: 'NTFY_INVALID_CONFIG', httpStatus: null,
     };
     const sent = ntfy.code === 'NTFY_SENT';
@@ -96,11 +94,13 @@ function notifyForwardingSafely_(properties, values, result) {
   }
 }
 
-function postNtfyNotice_(url, token, message) {
+function postPublicNtfyNotice_(url) {
   try {
+    // ntfy decodes RFC 2047-encoded titles, keeping the request header ASCII.
+    const title = Utilities.base64Encode(NTFY_PUBLIC_TITLE_, Utilities.Charset.UTF_8);
     const httpStatus = UrlFetchApp.fetch(url, {
-      method: 'post', contentType: 'text/plain; charset=utf-8', payload: message,
-      headers: { Authorization: `Bearer ${token}`, Title: 'gmail-notifier' },
+      method: 'post', contentType: 'text/plain; charset=utf-8', payload: NTFY_PUBLIC_MESSAGE_,
+      headers: { Title: `=?UTF-8?B?${title}?=` },
       followRedirects: false, muteHttpExceptions: true, timeoutSeconds: NOTICE_TIMEOUT_SECONDS_,
     }).getResponseCode();
     return { code: httpStatus >= 200 && httpStatus < 300 ? 'NTFY_SENT' : 'NTFY_POST_FAILED', httpStatus };
@@ -185,7 +185,7 @@ function logNotice_(code, httpStatus = null) {
   console.info(JSON.stringify({ event: 'ntfy_notice', code, httpStatus }));
 }
 
-function forwardingNoticeMessage_(failures, environment, now) {
+function fallbackEmailDiagnostics_(failures, environment, now) {
   const lines = [
     'Discord でメール受信が通知されていない可能性があります。',
     'Gmail の受信メールと Discord の投稿を確認してください。',
@@ -221,7 +221,7 @@ function forwardingNoticeMessage_(failures, environment, now) {
     }
     const detail = details.join('\n');
     bytes += noticeBytes(`\n${detail}`);
-    if (bytes > NOTICE_LIMIT_BYTES_) {
+    if (bytes > FALLBACK_DIAGNOSTICS_LIMIT_BYTES_) {
       lines.push(overflow);
       break;
     }
