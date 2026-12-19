@@ -1,6 +1,6 @@
 # 未完了の課題
 
-親プロジェクト：`gmail-notifier`。次の新規番号：`TASK-015`。
+親プロジェクト：`gmail-notifier`。次の新規番号：`TASK-018`。
 
 課題の所属・書式は[協働ルール](../../engineering-governance/collaboration.md#課題一覧の書式と判断材料)に従う。要件は[要件](requirements.md)、完了条件と検証方法は[開発計画](mvp-plan.md)を参照する。
 

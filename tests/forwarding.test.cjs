@@ -92,7 +92,10 @@ function harness(messages, options = {}) {
     console: { info: line => logs.push(JSON.parse(line)), error: line => logs.push(JSON.parse(line)) },
     LockService: { getScriptLock: () => lock },
     PropertiesService: { getScriptProperties: () => ({
-      getProperties: () => ({ ...properties }),
+      getProperties: () => {
+        if (options.failPropertyRead) throw new Error('RAW_PROPERTY_READ_FAILURE');
+        return { ...properties };
+      },
       setProperty: (key, value) => {
         if (options.failBlockSave) throw new Error('RAW_PROPERTY_FAILURE');
         properties[key] = value;
@@ -182,10 +185,69 @@ function harness(messages, options = {}) {
   }
   return {
     run: context.forwardPendingMail, inspect: context.inspectPendingMail,
+    inspectProperties: context.inspectScriptProperties,
     resume: context.resumeDiscordWebhook, advanceTime: ms => { now += ms; },
     format: context.formatDiscordContent_, calls, logs, properties,
   };
 }
+
+test('inspect settings for direct and relay delivery without writing or calling services', () => {
+  for (const [route, properties] of [
+    ['direct', {}],
+    ['relay', { ...fallbackProperties, DISCORD_WEBHOOK_URL: '' }],
+  ]) {
+    const run = harness({}, { properties });
+    const before = { ...run.properties };
+    run.inspectProperties();
+    assert.deepEqual(run.logs, [{
+      event: 'script_properties_inspection', status: 'ok', route, missing: [], invalid: [],
+    }]);
+    assert.deepEqual(run.calls, []);
+    assert.deepEqual(run.properties, before);
+  }
+});
+
+test('report only recognized property keys for missing, malformed, and conflicting values', () => {
+  const properties = {
+    DISCORD_RELAY_URL: 'RAW_RELAY_URL', DISCORD_RELAY_TOKEN: ' ',
+    ALLOWED_SENDERS: '', START_AT: '2026-02-30T10:00:00+09:00',
+    PENDING_LABEL: 'RAW_LABEL', SENT_LABEL: ' RAW_LABEL ',
+    DISCORD_MENTION_USER_ID: 'RAW_ID', NTFY_TOPIC_URL: 'RAW_NTFY_URL',
+    NTFY_ENVIRONMENT: 'RAW_ENV', FALLBACK_EMAIL_TO: 'RAW_EMAIL',
+    NTFY_FORWARDING_NOTICE: 'RAW_STATE', DISCORD_RETRY_UNTIL_MS: 'RAW_WAIT',
+    UNKNOWN_PRIVATE_KEY: 'RAW_PRIVATE_PROPERTY',
+  };
+  const run = harness({}, { properties });
+  const before = { ...run.properties };
+  run.inspectProperties();
+  assert.deepEqual(run.logs, [{
+    event: 'script_properties_inspection', status: 'issues_found', route: 'relay',
+    missing: ['DISCORD_RELAY_TOKEN', 'ALLOWED_SENDERS'],
+    invalid: ['DISCORD_RELAY_URL', 'DISCORD_MENTION_USER_ID', 'START_AT', 'PENDING_LABEL',
+      'SENT_LABEL', 'NTFY_TOPIC_URL', 'NTFY_ENVIRONMENT', 'FALLBACK_EMAIL_TO'],
+  }]);
+  assert.deepEqual(run.calls, []);
+  assert.deepEqual(run.properties, before);
+});
+
+test('identify the missing endpoint for the selected delivery route', () => {
+  const withoutWebhook = harness({}, { properties: { DISCORD_WEBHOOK_URL: '' } });
+  withoutWebhook.inspectProperties();
+  assert.deepEqual(withoutWebhook.logs[0].missing, ['DISCORD_WEBHOOK_URL']);
+  assert.equal(withoutWebhook.logs[0].route, 'unconfigured');
+
+  const withoutRelayUrl = harness({}, { properties: { DISCORD_RELAY_TOKEN: relayToken } });
+  withoutRelayUrl.inspectProperties();
+  assert.deepEqual(withoutRelayUrl.logs[0].missing, ['DISCORD_RELAY_URL']);
+  assert.equal(withoutRelayUrl.logs[0].route, 'relay');
+});
+
+test('report a script properties access error without propagating its original details', () => {
+  const run = harness({}, { failPropertyRead: true });
+  assert.throws(run.inspectProperties, /^Error: SCRIPT_PROPERTIES_INSPECTION_FAILED$/);
+  assert.deepEqual(run.logs, [{ event: 'script_properties_inspection', status: 'failed' }]);
+  assert.deepEqual(run.calls, []);
+});
 
 test('snapshot pages before updating labels and retrieve full messages only after eligibility', () => {
   const messages = {

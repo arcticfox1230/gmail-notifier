@@ -105,6 +105,27 @@ npx --yes --package=@google/clasp@3.4.1 -- clasp --user gmail-notifier-test push
 
 `User has not enabled the Apps Script API.` が出た場合は、clasp の認証に使った試験受信用 Google アカウントで [Apps Script のユーザー設定](https://script.google.com/home/usersettings) を開く。「Google Apps Script API」をオンにして保存する。設定は Google アカウントごとに確認する。数分待ち、`.clasp.json` のスクリプト ID が試験 GAS と一致し、準備したファイルがそろっていることを確認してから、同じディレクトリで `push` を再実行する。 [Apps Script API へのアクセスを許可する方法](https://developers.google.com/apps-script/api/how-tos/enable#grant-third-party-applications-access-to-your-script-projects)
 
+### 反映コマンドと設定診断
+
+TASK-017 の試験では、Mac のターミナルで Node.js 20 以上、Git、npm と、既存の clasp 認証 `gmail-notifier-test` を使う。Apps Script API の有効化と試験用アカウントの認証は初回手順の手順2を参照する。試験 GAS の15分トリガーを外し、実行中の処理とエディタでの同時編集がないことを確かめる。試験 GAS の「プロジェクトの設定」でスクリプト ID を確認し、エディタの `Code.gs` 先頭から反映前の短縮コミット ID を控える。
+
+リポジトリ直下で実行する。第1引数は `inspectScriptProperties` を含むコミット ID、第2引数は試験 GAS のスクリプト ID に置き換える。コマンドは現在の `Code.gs` に試験プロジェクト名と短縮コミット ID の識別コメントがあることを確認してから、マニフェストを含むコード一式を反映する。
+
+```sh
+node scripts/deploy-test-gas.mjs '候補コミットID' '試験GASのスクリプトID'
+```
+
+合格は終了コード0、`status: verified`、`project: gmail-notifier-test`、候補と一致する `revision`、反映前と一致する `previousRevision`。TASK-017 の候補では `fileCount: 4`。再読み込みした GAS エディタで、`Code.gs` 先頭の識別コメントと `inspectScriptProperties` が関数一覧にあることを確認する。
+
+- `phase: prepare` または `preflight` で失敗した場合は、候補コミット、試験用認証と API 設定、スクリプト ID、現在の識別コメントを確認する。識別コメントが欠けている場合は、実際のプロジェクト名と直前の版を確認し、必要なら上の手動手順を使う。
+- `phase: push` または `verify` で失敗した場合は、対象のエディタで現在の識別コメントとファイル構成を確認してから、再試行または切り戻しを判断する。切り戻す場合は、同じ試験 GAS に、反映前に控えたコミットを指定する。
+
+試験 GAS の **プロジェクトの設定 → スクリプト プロパティ** は、既存の中継設定であれば[結合試験の設定一覧](#結合試験で使うスクリプト-プロパティ)と照合する。直接投稿で試す場合は、中継用の2キーに代わって試験用の `DISCORD_WEBHOOK_URL` を確認する。診断のための設定変更や試験メールは不要。
+
+エディタで **`inspectScriptProperties`** を選んで1回実行する。合格はイベント `script_properties_inspection` の `status: ok`、中継なら `route: relay`、直接投稿なら `route: direct`、`missing: []` と `invalid: []`。未設定・形式不正があれば `issues_found` となり、各欄にキー名だけが出る。値、Gmail ラベルの実在、宛先との疎通、Worker とのトークン一致はこの診断結果から判定できない。
+
+結果は反映版、反映日時、診断の状態とキー名だけを共有する。入っていた15分トリガーを戻す必要がある場合は、合格を確認して元の状態に戻す。 [実施記録](../mvp-plan.md#task-017--試験-gas-のコード反映と設定診断を定型化)
+
 ## T2 投稿形式と文字数
 
 1. 本人へのメンションを追加した版で元の T2 を確認する場合は、`DISCORD_MENTION_USER_ID` を空にする。A から、件名「試験識別子 T2-SHORT」、本文「架空の本文🙂 @everyone https://example.com/」で送る。
